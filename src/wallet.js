@@ -12,7 +12,9 @@ export function assertPoints(value, name) {
 }
 
 /**
- * @typedef {{ type: 'charge' | 'spend', amount: number, balance: number, memo: string | undefined }} LedgerEntry
+ * @typedef {{ type: 'charge' | 'spend', amount: number, balance: number, memo: string | undefined }} ChargeOrSpendEntry
+ * @typedef {{ type: 'refund', amount: number, balance: number, memo: string | undefined, refundOf: number }} RefundEntry
+ * @typedef {ChargeOrSpendEntry | RefundEntry} LedgerEntry
  * @typedef {{ balance: number, ledger: LedgerEntry[] }} Wallet
  */
 
@@ -127,4 +129,88 @@ export function spend(wallet, amount, memo) {
  */
 export function history(wallet) {
   return wallet.ledger.map((entry) => ({ ...entry }));
+}
+
+/**
+ * Thrown by refund() when the ledger entry at the given index cannot be
+ * refunded. `code` is 'NOT_A_SPEND' or 'ALREADY_REFUNDED'.
+ */
+export class RefundError extends Error {
+  /**
+   * @param {'NOT_A_SPEND' | 'ALREADY_REFUNDED'} code why the refund was refused
+   * @param {number} index the ledger position that was asked for
+   * @param {string} message
+   */
+  constructor(code, index, message) {
+    super(message);
+    this.name = 'RefundError';
+    this.code = code;
+    this.index = index;
+  }
+}
+
+/**
+ * Throws a RangeError unless `index` is an integer position in the ledger.
+ * @param {Wallet} wallet
+ * @param {unknown} index
+ */
+function assertLedgerIndex(wallet, index) {
+  if (!Number.isInteger(index) || index < 0 || index >= wallet.ledger.length) {
+    throw new RangeError(wallet.ledger.length === 0 ? 'ledger is empty' : `index must be an integer from 0 to ${wallet.ledger.length - 1}`);
+  }
+}
+
+/**
+ * Refunds the spend at ledger position `index`: adds its amount back to the
+ * balance and records a `refund` entry whose `refundOf` is that index.
+ * Each spend can be refunded once. Any failure leaves the wallet unchanged.
+ * @param {Wallet} wallet
+ * @param {number} index position of a spend entry in the ledger (0 = oldest)
+ * @param {string} [memo] optional note stored in the refund entry
+ * @returns {number} the new balance
+ * @throws {RangeError} if `index` is not an integer within the ledger, or the
+ *   resulting balance would exceed Number.MAX_SAFE_INTEGER
+ * @throws {TypeError} if `memo` is neither a string nor undefined
+ * @throws {RefundError} if the entry is not a spend or was already refunded
+ */
+export function refund(wallet, index, memo) {
+  assertLedgerIndex(wallet, index);
+  assertMemo(memo);
+  const position = index + 0; // normalise -0 to 0
+  const entry = wallet.ledger[position];
+  if (entry.type !== 'spend') {
+    throw new RefundError('NOT_A_SPEND', position, `ledger entry ${position} is a ${entry.type}, not a spend`);
+  }
+  if (wallet.ledger.some((e) => e.type === 'refund' && e.refundOf === position)) {
+    throw new RefundError('ALREADY_REFUNDED', position, `spend at ledger entry ${position} was already refunded`);
+  }
+  const balance = wallet.balance + entry.amount;
+  if (!Number.isSafeInteger(balance)) {
+    throw new RangeError('balance would exceed Number.MAX_SAFE_INTEGER');
+  }
+  wallet.ledger.push({ type: 'refund', amount: entry.amount, balance, memo, refundOf: position });
+  wallet.balance = balance;
+  return balance;
+}
+
+/**
+ * @typedef {{ charged: number, spent: number, refunded: number, balance: number }} Summary
+ */
+
+/**
+ * Totals the wallet's ledger by entry type and reports the current balance.
+ * Reads the wallet only; it is never changed.
+ * @param {Wallet} wallet
+ * @returns {Summary}
+ * @throws {RangeError} if a total would exceed Number.MAX_SAFE_INTEGER
+ */
+export function summary(wallet) {
+  const totals = { charged: 0, spent: 0, refunded: 0 };
+  const field = { charge: 'charged', spend: 'spent', refund: 'refunded' };
+  for (const entry of wallet.ledger) {
+    const key = field[entry.type];
+    totals[key] += entry.amount;
+    assertPoints(totals[key], key);
+  }
+  return { ...totals, balance: wallet.balance };
 }
