@@ -1,0 +1,14 @@
+{
+  "name": "cao-devloop-testbed",
+  "version": "0.1.0",
+  "description": "Testbed project for cao-devloop-kit: code here is written and reviewed by CAO agents.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test",
+    "build": "node scripts/build.mjs"
+  }
+}
