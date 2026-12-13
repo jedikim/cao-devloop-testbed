@@ -192,3 +192,22 @@ export function refund(wallet, index, memo) {
   wallet.balance = balance;
   return balance;
 }
+
+/**
+ * @typedef {{ charged: number, spent: number, refunded: number, balance: number }} Summary
+ */
+
+/**
+ * Totals the wallet's ledger by entry type and reports the current balance.
+ * Reads the wallet only; it is never changed.
+ * @param {Wallet} wallet
+ * @returns {Summary}
+ */
+export function summary(wallet) {
+  const totals = { charged: 0, spent: 0, refunded: 0 };
+  const field = { charge: 'charged', spend: 'spent', refund: 'refunded' };
+  for (const entry of wallet.ledger) {
+    totals[field[entry.type]] += entry.amount;
+  }
+  return { ...totals, balance: wallet.balance };
+}

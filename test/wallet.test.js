@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWallet, balanceOf, assertPoints, charge, spend, history, InsufficientPointsError, refund, RefundError } from '../src/wallet.js';
+import { createWallet, balanceOf, assertPoints, charge, spend, history, InsufficientPointsError, refund, RefundError, summary } from '../src/wallet.js';
 
 test('a new wallet starts at zero', () => {
   assert.equal(balanceOf(createWallet()), 0);
@@ -314,4 +314,28 @@ test('refund rejects a resulting balance above MAX_SAFE_INTEGER, wallet unchange
   const before = snapshot(wallet);
   assert.throws(() => refund(wallet, 0), RangeError);
   assert.deepEqual(wallet, before);
+});
+
+test('summary of an empty wallet is all zero except the starting balance', () => {
+  assert.deepEqual(summary(createWallet()), { charged: 0, spent: 0, refunded: 0, balance: 0 });
+  const wallet = createWallet(50);
+  const before = snapshot(wallet);
+  assert.deepEqual(summary(wallet), { charged: 0, spent: 0, refunded: 0, balance: 50 });
+  assert.deepEqual(wallet, before);
+});
+
+test('summary totals charges, spends and refunds without changing the wallet', () => {
+  const wallet = createWallet(10);
+  charge(wallet, 5, 'bonus');
+  charge(wallet, 7);
+  spend(wallet, 4, 'coffee');
+  spend(wallet, 6, 'book');
+  spend(wallet, 2);
+  refund(wallet, 3, 'returned book');
+  assert.throws(() => spend(wallet, 1000), InsufficientPointsError);
+  const before = snapshot(wallet);
+  assert.deepEqual(summary(wallet), { charged: 12, spent: 12, refunded: 6, balance: 16 });
+  assert.deepEqual(wallet, before);
+  summary(wallet).charged = 999;
+  assert.deepEqual(summary(wallet), { charged: 12, spent: 12, refunded: 6, balance: 16 });
 });
