@@ -276,7 +276,7 @@ test('refund with an out-of-range or non-integer index throws RangeError, wallet
     assert.throws(() => refund(wallet, bad, 'bad'), RangeError, String(bad));
     assert.deepEqual(wallet, before);
   }
-  assert.throws(() => refund(createWallet(), 0), RangeError);
+  assert.throws(() => refund(createWallet(), 0), { name: 'RangeError', message: 'ledger is empty' });
 });
 
 test('refunding the same spend twice throws, wallet unchanged', () => {

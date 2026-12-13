@@ -156,7 +156,7 @@ export class RefundError extends Error {
  */
 function assertLedgerIndex(wallet, index) {
   if (!Number.isInteger(index) || index < 0 || index >= wallet.ledger.length) {
-    throw new RangeError(`index must be an integer from 0 to ${wallet.ledger.length - 1}`);
+    throw new RangeError(wallet.ledger.length === 0 ? 'ledger is empty' : `index must be an integer from 0 to ${wallet.ledger.length - 1}`);
   }
 }
 
