@@ -327,15 +327,48 @@ test('summary of an empty wallet is all zero except the starting balance', () =>
 test('summary totals charges, spends and refunds without changing the wallet', () => {
   const wallet = createWallet(10);
   charge(wallet, 5, 'bonus');
-  charge(wallet, 7);
+  charge(wallet, 8);
   spend(wallet, 4, 'coffee');
   spend(wallet, 6, 'book');
   spend(wallet, 2);
   refund(wallet, 3, 'returned book');
   assert.throws(() => spend(wallet, 1000), InsufficientPointsError);
   const before = snapshot(wallet);
-  assert.deepEqual(summary(wallet), { charged: 12, spent: 12, refunded: 6, balance: 16 });
+  assert.deepEqual(summary(wallet), { charged: 13, spent: 12, refunded: 6, balance: 17 });
   assert.deepEqual(wallet, before);
   summary(wallet).charged = 999;
-  assert.deepEqual(summary(wallet), { charged: 12, spent: 12, refunded: 6, balance: 16 });
+  assert.deepEqual(summary(wallet), { charged: 13, spent: 12, refunded: 6, balance: 17 });
+});
+
+const MAX = Number.MAX_SAFE_INTEGER;
+
+test('summary totals may reach exactly MAX_SAFE_INTEGER', () => {
+  const charged = createWallet();
+  charge(charged, MAX);
+  assert.deepEqual(summary(charged), { charged: MAX, spent: 0, refunded: 0, balance: MAX });
+
+  const spentAndRefunded = createWallet(MAX);
+  spend(spentAndRefunded, MAX);
+  refund(spentAndRefunded, 0);
+  assert.deepEqual(summary(spentAndRefunded), { charged: 0, spent: MAX, refunded: MAX, balance: MAX });
+});
+
+test('summary throws RangeError when a total would pass MAX_SAFE_INTEGER, wallet unchanged', () => {
+  const chargedOver = createWallet();
+  charge(chargedOver, MAX);
+  spend(chargedOver, 2);
+  charge(chargedOver, 2);
+
+  const spentOver = createWallet(MAX);
+  spend(spentOver, MAX);
+  charge(spentOver, 1);
+  spend(spentOver, 1);
+
+  // refunded never exceeds spent (each spend is refunded at most once), so
+  // spent always overflows first and covers the refunded case.
+  for (const [wallet, key] of [[chargedOver, 'charged'], [spentOver, 'spent']]) {
+    const before = snapshot(wallet);
+    assert.throws(() => summary(wallet), { name: 'RangeError', message: new RegExp(`^${key} `) }, key);
+    assert.deepEqual(wallet, before);
+  }
 });

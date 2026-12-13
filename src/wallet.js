@@ -202,12 +202,15 @@ export function refund(wallet, index, memo) {
  * Reads the wallet only; it is never changed.
  * @param {Wallet} wallet
  * @returns {Summary}
+ * @throws {RangeError} if a total would exceed Number.MAX_SAFE_INTEGER
  */
 export function summary(wallet) {
   const totals = { charged: 0, spent: 0, refunded: 0 };
   const field = { charge: 'charged', spend: 'spent', refund: 'refunded' };
   for (const entry of wallet.ledger) {
-    totals[field[entry.type]] += entry.amount;
+    const key = field[entry.type];
+    totals[key] += entry.amount;
+    assertPoints(totals[key], key);
   }
   return { ...totals, balance: wallet.balance };
 }
