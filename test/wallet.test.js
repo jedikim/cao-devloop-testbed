@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWallet, balanceOf, assertPoints, charge, spend, InsufficientPointsError } from '../src/wallet.js';
+import { createWallet, balanceOf, assertPoints, charge, spend, history, InsufficientPointsError } from '../src/wallet.js';
 
 test('a new wallet starts at zero', () => {
   assert.equal(balanceOf(createWallet()), 0);
@@ -118,4 +118,52 @@ test('spends and charges share one ledger, oldest first', () => {
     { type: 'spend', amount: 12, balance: 3, memo: 'gift' },
     { type: 'spend', amount: 3, balance: 0, memo: undefined },
   ]);
+});
+
+test('history of a new wallet is empty', () => {
+  assert.deepEqual(history(createWallet()), []);
+  assert.deepEqual(history(createWallet(50)), []);
+});
+
+test('history lists charges and spends oldest first, without failed ones', () => {
+  const wallet = createWallet(10);
+  charge(wallet, 5, 'bonus');
+  assert.throws(() => charge(wallet, 0, 'bad charge'), RangeError);
+  assert.throws(() => charge(wallet, Number.MAX_SAFE_INTEGER, 'overflow'), RangeError);
+  spend(wallet, 12, 'gift');
+  assert.throws(() => spend(wallet, 4, 'too much'), InsufficientPointsError);
+  assert.throws(() => spend(wallet, -1, 'bad spend'), RangeError);
+  charge(wallet, 7);
+  spend(wallet, 10, 'all');
+  assert.deepEqual(history(wallet), [
+    { type: 'charge', amount: 5, balance: 15, memo: 'bonus' },
+    { type: 'spend', amount: 12, balance: 3, memo: 'gift' },
+    { type: 'charge', amount: 7, balance: 10, memo: undefined },
+    { type: 'spend', amount: 10, balance: 0, memo: 'all' },
+  ]);
+});
+
+test('history returns a copy that callers cannot use to change the wallet', () => {
+  const wallet = createWallet(10);
+  charge(wallet, 5, 'bonus');
+  spend(wallet, 3, 'coffee');
+  const expected = history(wallet);
+  const before = snapshot(wallet);
+
+  const list = history(wallet);
+  list.push({ type: 'charge', amount: 1, balance: 1, memo: 'fake' });
+  list.splice(0, 1);
+  list[0].amount = 999;
+  list[0].balance = 999;
+  list[0].type = 'charge';
+  list[0].memo = 'changed';
+  list[0].extra = true;
+
+  const again = history(wallet);
+  again[1].amount = 42;
+  delete again[0].memo;
+
+  assert.deepEqual(history(wallet), expected);
+  assert.deepEqual(wallet, before);
+  assert.equal(balanceOf(wallet), 12);
 });

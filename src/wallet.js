@@ -103,3 +103,14 @@ export function spend(wallet, amount, memo) {
   wallet.balance = balance;
   return balance;
 }
+
+/**
+ * Returns the wallet's ledger entries, oldest first. The array and every
+ * entry are fresh copies, so changing them does not affect the wallet.
+ * A `memo` that is an object is not copied.
+ * @param {Wallet} wallet
+ * @returns {LedgerEntry[]}
+ */
+export function history(wallet) {
+  return wallet.ledger.map((entry) => ({ ...entry }));
+}
