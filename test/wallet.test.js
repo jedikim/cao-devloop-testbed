@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWallet, balanceOf, assertPoints } from '../src/wallet.js';
+import { createWallet, balanceOf, assertPoints, charge, spend, history, InsufficientPointsError } from '../src/wallet.js';
 
 test('a new wallet starts at zero', () => {
   assert.equal(balanceOf(createWallet()), 0);
@@ -19,4 +19,203 @@ test('invalid starting balances are rejected', () => {
 test('assertPoints accepts zero and positive integers', () => {
   assert.doesNotThrow(() => assertPoints(0, 'x'));
   assert.doesNotThrow(() => assertPoints(7, 'x'));
+});
+
+/** Snapshot of a wallet's observable state, for "unchanged" checks. */
+const snapshot = (wallet) => structuredClone(wallet);
+
+test('a new wallet has an empty ledger, even with a starting balance', () => {
+  assert.deepEqual(createWallet().ledger, []);
+  assert.deepEqual(createWallet(50).ledger, []);
+});
+
+test('charge adds to the balance and returns the new balance', () => {
+  const wallet = createWallet(10);
+  assert.equal(charge(wallet, 5, 'bonus'), 15);
+  assert.equal(balanceOf(wallet), 15);
+  assert.equal(charge(wallet, 1), 16);
+  assert.equal(balanceOf(wallet), 16);
+});
+
+test('charge rejects amounts that are not positive safe integers', () => {
+  const wallet = createWallet(10);
+  charge(wallet, 3, 'first');
+  const before = snapshot(wallet);
+  for (const bad of [0, -0, -1, 1.5, Number.NaN, Infinity, -Infinity, '10', null, undefined, 10n, 2 ** 53]) {
+    assert.throws(() => charge(wallet, bad, 'bad'), RangeError, String(bad));
+    assert.deepEqual(wallet, before);
+  }
+});
+
+test('charge rejects a resulting balance above MAX_SAFE_INTEGER', () => {
+  const wallet = createWallet(Number.MAX_SAFE_INTEGER - 1);
+  const before = snapshot(wallet);
+  assert.throws(() => charge(wallet, 2), RangeError);
+  assert.deepEqual(wallet, before);
+  assert.equal(charge(wallet, 1), Number.MAX_SAFE_INTEGER);
+});
+
+test('each successful charge records a ledger entry, oldest first', () => {
+  const wallet = createWallet(100);
+  charge(wallet, 20, 'signup');
+  try { charge(wallet, 0, 'ignored'); } catch {}
+  charge(wallet, 5);
+  assert.deepEqual(wallet.ledger, [
+    { type: 'charge', amount: 20, balance: 120, memo: 'signup' },
+    { type: 'charge', amount: 5, balance: 125, memo: undefined },
+  ]);
+});
+
+test('spend subtracts from the balance and returns the new balance', () => {
+  const wallet = createWallet(10);
+  assert.equal(spend(wallet, 3, 'coffee'), 7);
+  assert.equal(balanceOf(wallet), 7);
+});
+
+test('spending exactly the balance is allowed', () => {
+  const wallet = createWallet(10);
+  assert.equal(spend(wallet, 10), 0);
+  assert.equal(balanceOf(wallet), 0);
+});
+
+test('spend rejects amounts that are not positive safe integers', () => {
+  const wallet = createWallet(10);
+  spend(wallet, 1, 'first');
+  const before = snapshot(wallet);
+  for (const bad of [0, -0, -1, 1.5, Number.NaN, Infinity, -Infinity, '5', null, undefined, 5n, 2 ** 53]) {
+    assert.throws(() => spend(wallet, bad, 'bad'), RangeError, String(bad));
+    assert.deepEqual(wallet, before);
+  }
+});
+
+test('spending more than the balance throws InsufficientPointsError', () => {
+  const wallet = createWallet(10);
+  charge(wallet, 5, 'top-up');
+  const before = snapshot(wallet);
+  assert.throws(
+    () => spend(wallet, 16, 'too much'),
+    (err) => {
+      assert.ok(err instanceof InsufficientPointsError);
+      assert.ok(err instanceof Error);
+      assert.equal(err.name, 'InsufficientPointsError');
+      assert.equal(err.available, 15);
+      assert.equal(err.requested, 16);
+      return true;
+    },
+  );
+  assert.deepEqual(wallet, before);
+  assert.throws(() => spend(createWallet(), 1), InsufficientPointsError);
+});
+
+test('spends and charges share one ledger, oldest first', () => {
+  const wallet = createWallet(10);
+  charge(wallet, 5, 'bonus');
+  spend(wallet, 12, 'gift');
+  try { spend(wallet, 100, 'ignored'); } catch {}
+  spend(wallet, 3);
+  assert.deepEqual(wallet.ledger, [
+    { type: 'charge', amount: 5, balance: 15, memo: 'bonus' },
+    { type: 'spend', amount: 12, balance: 3, memo: 'gift' },
+    { type: 'spend', amount: 3, balance: 0, memo: undefined },
+  ]);
+});
+
+test('history of a new wallet is empty', () => {
+  assert.deepEqual(history(createWallet()), []);
+  assert.deepEqual(history(createWallet(50)), []);
+});
+
+test('history lists charges and spends oldest first, without failed ones', () => {
+  const wallet = createWallet(10);
+  charge(wallet, 5, 'bonus');
+  assert.throws(() => charge(wallet, 0, 'bad charge'), RangeError);
+  assert.throws(() => charge(wallet, Number.MAX_SAFE_INTEGER, 'overflow'), RangeError);
+  spend(wallet, 12, 'gift');
+  assert.throws(() => spend(wallet, 4, 'too much'), InsufficientPointsError);
+  assert.throws(() => spend(wallet, -1, 'bad spend'), RangeError);
+  charge(wallet, 7);
+  spend(wallet, 10, 'all');
+  assert.deepEqual(history(wallet), [
+    { type: 'charge', amount: 5, balance: 15, memo: 'bonus' },
+    { type: 'spend', amount: 12, balance: 3, memo: 'gift' },
+    { type: 'charge', amount: 7, balance: 10, memo: undefined },
+    { type: 'spend', amount: 10, balance: 0, memo: 'all' },
+  ]);
+});
+
+test('history returns a copy that callers cannot use to change the wallet', () => {
+  const wallet = createWallet(10);
+  charge(wallet, 5, 'bonus');
+  spend(wallet, 3, 'coffee');
+  const expected = history(wallet);
+  const before = snapshot(wallet);
+
+  const list = history(wallet);
+  list.push({ type: 'charge', amount: 1, balance: 1, memo: 'fake' });
+  list.splice(0, 1);
+  list[0].amount = 999;
+  list[0].balance = 999;
+  list[0].type = 'charge';
+  list[0].memo = 'changed';
+  list[0].extra = true;
+
+  const again = history(wallet);
+  again[1].amount = 42;
+  delete again[0].memo;
+
+  assert.deepEqual(history(wallet), expected);
+  assert.deepEqual(wallet, before);
+  assert.equal(balanceOf(wallet), 12);
+});
+
+const NON_STRING_MEMOS = [
+  { tags: ['x'] }, ['x'], 1, 0, Number.NaN, null, true, false,
+  () => 'memo', Symbol('memo'), 1n, new String('boxed'),
+];
+
+for (const [name, op] of [['charge', charge], ['spend', spend]]) {
+  test(`${name} rejects non-string memos with TypeError, wallet unchanged`, () => {
+    const wallet = createWallet(10);
+    charge(wallet, 2, 'first');
+    const before = snapshot(wallet);
+    for (const bad of NON_STRING_MEMOS) {
+      assert.throws(() => op(wallet, 1, bad), TypeError, typeof bad);
+      assert.deepEqual(wallet, before);
+    }
+  });
+
+  test(`${name} accepts string, empty and omitted memos`, () => {
+    const wallet = createWallet(10);
+    op(wallet, 1, 'note');
+    op(wallet, 1, '');
+    op(wallet, 1);
+    op(wallet, 1, undefined);
+    assert.deepEqual(history(wallet).map((e) => e.memo), ['note', '', undefined, undefined]);
+  });
+}
+
+test('mutating everything reachable from history() leaves the wallet intact', () => {
+  const wallet = createWallet(10);
+  charge(wallet, 5, 'bonus');
+  spend(wallet, 3, 'coffee');
+  charge(wallet, 1);
+  const before = structuredClone(wallet);
+
+  const list = history(wallet);
+  for (const entry of list) {
+    for (const key of Object.keys(entry)) {
+      if (entry[key] !== null && typeof entry[key] === 'object') {
+        assert.fail(`entry field ${key} is a shared object`);
+      }
+      entry[key] = 'changed';
+    }
+    entry.extra = { nested: true };
+    delete entry.memo;
+  }
+  list.reverse();
+  list.push({ type: 'charge', amount: 1, balance: 1, memo: 'fake' });
+  list.length = 1;
+
+  assert.deepEqual(wallet, before);
+  assert.deepEqual(history(wallet), before.ledger);
 });
