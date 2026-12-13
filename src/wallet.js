@@ -12,7 +12,7 @@ export function assertPoints(value, name) {
 }
 
 /**
- * @typedef {{ type: 'charge' | 'spend', amount: number, balance: number, memo: unknown }} LedgerEntry
+ * @typedef {{ type: 'charge' | 'spend', amount: number, balance: number, memo: string | undefined }} LedgerEntry
  * @typedef {{ balance: number, ledger: LedgerEntry[] }} Wallet
  */
 
@@ -54,17 +54,29 @@ function assertPositiveAmount(amount) {
 }
 
 /**
+ * Throws a TypeError unless `memo` is a string or undefined.
+ * @param {unknown} memo
+ */
+function assertMemo(memo) {
+  if (memo !== undefined && typeof memo !== 'string') {
+    throw new TypeError('memo must be a string or omitted');
+  }
+}
+
+/**
  * Adds `amount` points to the wallet and records a ledger entry (oldest first).
- * Invalid amounts and balance overflow leave the wallet unchanged.
+ * Invalid amounts, invalid memos and balance overflow leave the wallet unchanged.
  * @param {Wallet} wallet
  * @param {number} amount positive safe integer
- * @param {unknown} [memo]
+ * @param {string} [memo] optional note stored in the ledger entry
  * @returns {number} the new balance
  * @throws {RangeError} if `amount` is not a positive safe integer, or the
  *   resulting balance would exceed Number.MAX_SAFE_INTEGER
+ * @throws {TypeError} if `memo` is neither a string nor undefined
  */
 export function charge(wallet, amount, memo) {
   assertPositiveAmount(amount);
+  assertMemo(memo);
   const balance = wallet.balance + amount;
   if (!Number.isSafeInteger(balance)) {
     throw new RangeError('balance would exceed Number.MAX_SAFE_INTEGER');
@@ -85,16 +97,19 @@ export function balanceOf(wallet) {
 /**
  * Subtracts `amount` points from the wallet and records a ledger entry
  * (oldest first). Spending exactly the balance is allowed.
- * Invalid amounts and insufficient balance leave the wallet unchanged.
+ * Invalid amounts, invalid memos and insufficient balance leave the wallet
+ * unchanged.
  * @param {Wallet} wallet
  * @param {number} amount positive safe integer
- * @param {unknown} [memo]
+ * @param {string} [memo] optional note stored in the ledger entry
  * @returns {number} the new balance
  * @throws {RangeError} if `amount` is not a positive safe integer
+ * @throws {TypeError} if `memo` is neither a string nor undefined
  * @throws {InsufficientPointsError} if `amount` exceeds the balance
  */
 export function spend(wallet, amount, memo) {
   assertPositiveAmount(amount);
+  assertMemo(memo);
   if (amount > wallet.balance) {
     throw new InsufficientPointsError(wallet.balance, amount);
   }
@@ -107,7 +122,6 @@ export function spend(wallet, amount, memo) {
 /**
  * Returns the wallet's ledger entries, oldest first. The array and every
  * entry are fresh copies, so changing them does not affect the wallet.
- * A `memo` that is an object is not copied.
  * @param {Wallet} wallet
  * @returns {LedgerEntry[]}
  */

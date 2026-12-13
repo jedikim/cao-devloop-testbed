@@ -167,3 +167,55 @@ test('history returns a copy that callers cannot use to change the wallet', () =
   assert.deepEqual(wallet, before);
   assert.equal(balanceOf(wallet), 12);
 });
+
+const NON_STRING_MEMOS = [
+  { tags: ['x'] }, ['x'], 1, 0, Number.NaN, null, true, false,
+  () => 'memo', Symbol('memo'), 1n, new String('boxed'),
+];
+
+for (const [name, op] of [['charge', charge], ['spend', spend]]) {
+  test(`${name} rejects non-string memos with TypeError, wallet unchanged`, () => {
+    const wallet = createWallet(10);
+    charge(wallet, 2, 'first');
+    const before = snapshot(wallet);
+    for (const bad of NON_STRING_MEMOS) {
+      assert.throws(() => op(wallet, 1, bad), TypeError, typeof bad);
+      assert.deepEqual(wallet, before);
+    }
+  });
+
+  test(`${name} accepts string, empty and omitted memos`, () => {
+    const wallet = createWallet(10);
+    op(wallet, 1, 'note');
+    op(wallet, 1, '');
+    op(wallet, 1);
+    op(wallet, 1, undefined);
+    assert.deepEqual(history(wallet).map((e) => e.memo), ['note', '', undefined, undefined]);
+  });
+}
+
+test('mutating everything reachable from history() leaves the wallet intact', () => {
+  const wallet = createWallet(10);
+  charge(wallet, 5, 'bonus');
+  spend(wallet, 3, 'coffee');
+  charge(wallet, 1);
+  const before = structuredClone(wallet);
+
+  const list = history(wallet);
+  for (const entry of list) {
+    for (const key of Object.keys(entry)) {
+      if (entry[key] !== null && typeof entry[key] === 'object') {
+        assert.fail(`entry field ${key} is a shared object`);
+      }
+      entry[key] = 'changed';
+    }
+    entry.extra = { nested: true };
+    delete entry.memo;
+  }
+  list.reverse();
+  list.push({ type: 'charge', amount: 1, balance: 1, memo: 'fake' });
+  list.length = 1;
+
+  assert.deepEqual(wallet, before);
+  assert.deepEqual(history(wallet), before.ledger);
+});
