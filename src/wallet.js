@@ -12,7 +12,7 @@ export function assertPoints(value, name) {
 }
 
 /**
- * @typedef {{ type: 'charge', amount: number, balance: number, memo: unknown }} LedgerEntry
+ * @typedef {{ type: 'charge' | 'spend', amount: number, balance: number, memo: unknown }} LedgerEntry
  * @typedef {{ balance: number, ledger: LedgerEntry[] }} Wallet
  */
 
@@ -28,8 +28,34 @@ export function createWallet(initial = 0) {
 }
 
 /**
+ * Thrown by spend() when the wallet holds fewer points than requested.
+ */
+export class InsufficientPointsError extends Error {
+  /**
+   * @param {number} available the balance at the time of the request
+   * @param {number} requested the amount that was asked for
+   */
+  constructor(available, requested) {
+    super(`insufficient points: available ${available}, requested ${requested}`);
+    this.name = 'InsufficientPointsError';
+    this.available = available;
+    this.requested = requested;
+  }
+}
+
+/**
+ * Throws a RangeError unless `amount` is a positive safe integer.
+ * @param {unknown} amount
+ */
+function assertPositiveAmount(amount) {
+  if (!Number.isSafeInteger(amount) || amount <= 0) {
+    throw new RangeError('amount must be a positive safe integer');
+  }
+}
+
+/**
  * Adds `amount` points to the wallet and records a ledger entry (oldest first).
- * On any error the wallet is left unchanged.
+ * Invalid amounts and balance overflow leave the wallet unchanged.
  * @param {Wallet} wallet
  * @param {number} amount positive safe integer
  * @param {unknown} [memo]
@@ -38,9 +64,7 @@ export function createWallet(initial = 0) {
  *   resulting balance would exceed Number.MAX_SAFE_INTEGER
  */
 export function charge(wallet, amount, memo) {
-  if (!Number.isSafeInteger(amount) || amount <= 0) {
-    throw new RangeError('amount must be a positive safe integer');
-  }
+  assertPositiveAmount(amount);
   const balance = wallet.balance + amount;
   if (!Number.isSafeInteger(balance)) {
     throw new RangeError('balance would exceed Number.MAX_SAFE_INTEGER');
@@ -56,4 +80,26 @@ export function charge(wallet, amount, memo) {
  */
 export function balanceOf(wallet) {
   return wallet.balance;
+}
+
+/**
+ * Subtracts `amount` points from the wallet and records a ledger entry
+ * (oldest first). Spending exactly the balance is allowed.
+ * Invalid amounts and insufficient balance leave the wallet unchanged.
+ * @param {Wallet} wallet
+ * @param {number} amount positive safe integer
+ * @param {unknown} [memo]
+ * @returns {number} the new balance
+ * @throws {RangeError} if `amount` is not a positive safe integer
+ * @throws {InsufficientPointsError} if `amount` exceeds the balance
+ */
+export function spend(wallet, amount, memo) {
+  assertPositiveAmount(amount);
+  if (amount > wallet.balance) {
+    throw new InsufficientPointsError(wallet.balance, amount);
+  }
+  const balance = wallet.balance - amount;
+  wallet.ledger.push({ type: 'spend', amount, balance, memo });
+  wallet.balance = balance;
+  return balance;
 }

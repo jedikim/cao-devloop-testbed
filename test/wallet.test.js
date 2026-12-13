@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWallet, balanceOf, assertPoints, charge } from '../src/wallet.js';
+import { createWallet, balanceOf, assertPoints, charge, spend, InsufficientPointsError } from '../src/wallet.js';
 
 test('a new wallet starts at zero', () => {
   assert.equal(balanceOf(createWallet()), 0);
@@ -63,5 +63,59 @@ test('each successful charge records a ledger entry, oldest first', () => {
   assert.deepEqual(wallet.ledger, [
     { type: 'charge', amount: 20, balance: 120, memo: 'signup' },
     { type: 'charge', amount: 5, balance: 125, memo: undefined },
+  ]);
+});
+
+test('spend subtracts from the balance and returns the new balance', () => {
+  const wallet = createWallet(10);
+  assert.equal(spend(wallet, 3, 'coffee'), 7);
+  assert.equal(balanceOf(wallet), 7);
+});
+
+test('spending exactly the balance is allowed', () => {
+  const wallet = createWallet(10);
+  assert.equal(spend(wallet, 10), 0);
+  assert.equal(balanceOf(wallet), 0);
+});
+
+test('spend rejects amounts that are not positive safe integers', () => {
+  const wallet = createWallet(10);
+  spend(wallet, 1, 'first');
+  const before = snapshot(wallet);
+  for (const bad of [0, -0, -1, 1.5, Number.NaN, Infinity, -Infinity, '5', null, undefined, 5n, 2 ** 53]) {
+    assert.throws(() => spend(wallet, bad, 'bad'), RangeError, String(bad));
+    assert.deepEqual(wallet, before);
+  }
+});
+
+test('spending more than the balance throws InsufficientPointsError', () => {
+  const wallet = createWallet(10);
+  charge(wallet, 5, 'top-up');
+  const before = snapshot(wallet);
+  assert.throws(
+    () => spend(wallet, 16, 'too much'),
+    (err) => {
+      assert.ok(err instanceof InsufficientPointsError);
+      assert.ok(err instanceof Error);
+      assert.equal(err.name, 'InsufficientPointsError');
+      assert.equal(err.available, 15);
+      assert.equal(err.requested, 16);
+      return true;
+    },
+  );
+  assert.deepEqual(wallet, before);
+  assert.throws(() => spend(createWallet(), 1), InsufficientPointsError);
+});
+
+test('spends and charges share one ledger, oldest first', () => {
+  const wallet = createWallet(10);
+  charge(wallet, 5, 'bonus');
+  spend(wallet, 12, 'gift');
+  try { spend(wallet, 100, 'ignored'); } catch {}
+  spend(wallet, 3);
+  assert.deepEqual(wallet.ledger, [
+    { type: 'charge', amount: 5, balance: 15, memo: 'bonus' },
+    { type: 'spend', amount: 12, balance: 3, memo: 'gift' },
+    { type: 'spend', amount: 3, balance: 0, memo: undefined },
   ]);
 });
