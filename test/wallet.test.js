@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWallet, balanceOf, assertPoints, charge, spend, history, InsufficientPointsError } from '../src/wallet.js';
+import { createWallet, balanceOf, assertPoints, charge, spend, history, InsufficientPointsError, refund, RefundError } from '../src/wallet.js';
 
 test('a new wallet starts at zero', () => {
   assert.equal(balanceOf(createWallet()), 0);
@@ -218,4 +218,100 @@ test('mutating everything reachable from history() leaves the wallet intact', ()
 
   assert.deepEqual(wallet, before);
   assert.deepEqual(history(wallet), before.ledger);
+});
+
+/** A wallet with ledger: 0 charge 5, 1 spend 4, 2 spend 6 (balance 5). */
+function walletWithSpends() {
+  const wallet = createWallet(10);
+  charge(wallet, 5, 'bonus');
+  spend(wallet, 4, 'coffee');
+  spend(wallet, 6, 'book');
+  return wallet;
+}
+
+test('refund adds the spend back and records a refund entry naming it', () => {
+  const wallet = walletWithSpends();
+  assert.equal(refund(wallet, 1, 'cold coffee'), 9);
+  assert.equal(balanceOf(wallet), 9);
+  assert.equal(refund(wallet, 2), 15);
+  assert.deepEqual(history(wallet).slice(3), [
+    { type: 'refund', amount: 4, balance: 9, memo: 'cold coffee', refundOf: 1 },
+    { type: 'refund', amount: 6, balance: 15, memo: undefined, refundOf: 2 },
+  ]);
+});
+
+test('refund at index 0 and -0 both name index 0', () => {
+  for (const index of [0, -0]) {
+    const wallet = createWallet(3);
+    spend(wallet, 3);
+    assert.equal(refund(wallet, index), 3);
+    assert.ok(Object.is(history(wallet)[1].refundOf, 0));
+    assert.throws(() => refund(wallet, 0), RefundError);
+  }
+});
+
+test('refund of an entry that is not a spend throws, wallet unchanged', () => {
+  const wallet = walletWithSpends();
+  refund(wallet, 1);
+  const before = snapshot(wallet);
+  for (const index of [0, 3]) { // a charge, then a refund entry
+    assert.throws(
+      () => refund(wallet, index, 'nope'),
+      (err) => {
+        assert.ok(err instanceof RefundError);
+        assert.equal(err.name, 'RefundError');
+        assert.equal(err.code, 'NOT_A_SPEND');
+        assert.equal(err.index, index);
+        return true;
+      },
+    );
+    assert.deepEqual(wallet, before);
+  }
+});
+
+test('refund with an out-of-range or non-integer index throws RangeError, wallet unchanged', () => {
+  const wallet = walletWithSpends();
+  const before = snapshot(wallet);
+  for (const bad of [3, 4, -1, 1.5, Number.NaN, Infinity, -Infinity, '1', null, undefined, 1n, [1], 2 ** 53]) {
+    assert.throws(() => refund(wallet, bad, 'bad'), RangeError, String(bad));
+    assert.deepEqual(wallet, before);
+  }
+  assert.throws(() => refund(createWallet(), 0), RangeError);
+});
+
+test('refunding the same spend twice throws, wallet unchanged', () => {
+  const wallet = walletWithSpends();
+  refund(wallet, 2, 'first');
+  charge(wallet, 1);
+  const before = snapshot(wallet);
+  assert.throws(
+    () => refund(wallet, 2, 'second'),
+    (err) => {
+      assert.ok(err instanceof RefundError);
+      assert.equal(err.code, 'ALREADY_REFUNDED');
+      assert.equal(err.index, 2);
+      return true;
+    },
+  );
+  assert.deepEqual(wallet, before);
+  assert.equal(refund(wallet, 1), balanceOf(before) + 4);
+});
+
+test('refund rejects non-string memos with TypeError, wallet unchanged', () => {
+  const wallet = walletWithSpends();
+  const before = snapshot(wallet);
+  for (const bad of NON_STRING_MEMOS) {
+    assert.throws(() => refund(wallet, 1, bad), TypeError, typeof bad);
+    assert.deepEqual(wallet, before);
+  }
+  assert.equal(refund(wallet, 1, ''), 9);
+});
+
+test('refund rejects a resulting balance above MAX_SAFE_INTEGER, wallet unchanged', () => {
+  const wallet = createWallet(10);
+  spend(wallet, 10);
+  charge(wallet, Number.MAX_SAFE_INTEGER - 5);
+  const before = snapshot(wallet);
+  assert.throws(() => refund(wallet, 0), RangeError);
+  assert.deepEqual(wallet, before);
 });
