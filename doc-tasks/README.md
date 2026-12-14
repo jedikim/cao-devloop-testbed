@@ -6,4 +6,5 @@ report, and what the reviews found.
 
 | Story | Summary | Sub-tasks | Pull request |
 |---|---|---|---|
+| [CDL-1](CDL-1-spend-limit/README.md) | Limit how many points one spend can use | 4 | [#5](https://github.com/jedikim/cao-devloop-testbed/pull/5) |
 | [KAN-38](KAN-38-ledger-csv-export/README.md) | Export the ledger as CSV | 2 | [#4](https://github.com/jedikim/cao-devloop-testbed/pull/4) |
