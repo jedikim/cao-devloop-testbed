@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWallet, balanceOf, assertPoints, charge, spend, history, InsufficientPointsError, refund, RefundError, summary } from '../src/wallet.js';
+import { createWallet, balanceOf, assertPoints, charge, spend, history, InsufficientPointsError, refund, RefundError, summary, ledgerToCsv } from '../src/wallet.js';
 
 test('a new wallet starts at zero', () => {
   assert.equal(balanceOf(createWallet()), 0);
@@ -371,4 +371,67 @@ test('summary throws RangeError when a total would pass MAX_SAFE_INTEGER, wallet
     assert.throws(() => summary(wallet), { name: 'RangeError', message: new RegExp(`^${key} `) }, key);
     assert.deepEqual(wallet, before);
   }
+});
+
+const CSV_HEADER = 'index,type,amount,balance,memo,refund_of';
+
+test('ledgerToCsv of an empty ledger is the header row only', () => {
+  assert.equal(ledgerToCsv(createWallet()), CSV_HEADER);
+  assert.equal(ledgerToCsv(createWallet(50)), CSV_HEADER);
+});
+
+test('ledgerToCsv writes one CRLF-joined row per entry, oldest first', () => {
+  const wallet = createWallet(10);
+  charge(wallet, 5, 'bonus');
+  spend(wallet, 4);
+  spend(wallet, 6, '');
+  refund(wallet, 1, 'returned');
+  assert.throws(() => spend(wallet, 1000), InsufficientPointsError);
+  assert.equal(ledgerToCsv(wallet), [
+    CSV_HEADER,
+    '0,charge,5,15,bonus,',
+    '1,spend,4,11,,',
+    '2,spend,6,5,,',
+    '3,refund,4,9,returned,1',
+  ].join('\r\n'));
+});
+
+test('ledgerToCsv writes refund_of 0 for a refund of the first entry', () => {
+  const wallet = createWallet(3);
+  spend(wallet, 3, 'x');
+  refund(wallet, 0);
+  assert.equal(ledgerToCsv(wallet), `${CSV_HEADER}\r\n0,spend,3,0,x,\r\n1,refund,3,3,,0`);
+});
+
+test('ledgerToCsv quotes memos with comma, quote, CR or LF and doubles quotes', () => {
+  const cases = [
+    ['a,b', '"a,b"'],
+    ['say "hi"', '"say ""hi"""'],
+    ['"', '""""'],
+    ['line1\rline2', '"line1\rline2"'],
+    ['line1\nline2', '"line1\nline2"'],
+    ['a\r\nb', '"a\r\nb"'],
+    ["it's plain; =1+1 \t ok", "it's plain; =1+1 \t ok"],
+    [' padded ', ' padded '],
+    ['=SUM(A1)', '=SUM(A1)'],
+    ['+1', '+1'],
+    ['-1', '-1'],
+    ['@cmd', '@cmd'],
+  ];
+  for (const [memo, field] of cases) {
+    const wallet = createWallet();
+    charge(wallet, 1, memo);
+    assert.equal(ledgerToCsv(wallet), `${CSV_HEADER}\r\n0,charge,1,1,${field},`, JSON.stringify(memo));
+  }
+});
+
+test('ledgerToCsv does not change the wallet', () => {
+  const wallet = createWallet(10);
+  charge(wallet, 5, 'a,"b"');
+  spend(wallet, 3);
+  refund(wallet, 1, 'back');
+  const before = snapshot(wallet);
+  const csv = ledgerToCsv(wallet);
+  assert.deepEqual(wallet, before);
+  assert.equal(ledgerToCsv(wallet), csv);
 });
