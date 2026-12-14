@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createWallet, balanceOf, assertPoints, charge, spend, history, InsufficientPointsError, refund, RefundError, summary, ledgerToCsv, SpendLimitError } from '../src/wallet.js';
+import { createWallet, balanceOf, assertPoints, charge, spend, history, InsufficientPointsError, refund, RefundError, summary, ledgerToCsv, SpendLimitError, DEFAULT_SPEND_LIMIT } from '../src/wallet.js';
 
 test('a new wallet starts at zero', () => {
   assert.equal(balanceOf(createWallet()), 0);
@@ -347,7 +347,7 @@ test('summary totals may reach exactly MAX_SAFE_INTEGER', () => {
   charge(charged, MAX);
   assert.deepEqual(summary(charged), { charged: MAX, spent: 0, refunded: 0, balance: MAX });
 
-  const spentAndRefunded = createWallet(MAX);
+  const spentAndRefunded = createWallet(MAX, { spendLimit: MAX });
   spend(spentAndRefunded, MAX);
   refund(spentAndRefunded, 0);
   assert.deepEqual(summary(spentAndRefunded), { charged: 0, spent: MAX, refunded: MAX, balance: MAX });
@@ -359,7 +359,7 @@ test('summary throws RangeError when a total would pass MAX_SAFE_INTEGER, wallet
   spend(chargedOver, 2);
   charge(chargedOver, 2);
 
-  const spentOver = createWallet(MAX);
+  const spentOver = createWallet(MAX, { spendLimit: MAX });
   spend(spentOver, MAX);
   charge(spentOver, 1);
   spend(spentOver, 1);
@@ -444,12 +444,87 @@ test('a wallet can be created with a spend limit', () => {
   assert.equal(createWallet(0, { spendLimit: 0 }).spendLimit, 0);
 });
 
-test('a wallet created without a limit has no cap, as before', () => {
-  for (const wallet of [createWallet(), createWallet(50), createWallet(50, {}), createWallet(50, undefined)]) {
-    assert.equal(wallet.spendLimit, undefined);
+test('the default spend limit is 10000 points', () => {
+  assert.equal(DEFAULT_SPEND_LIMIT, 10000);
+});
+
+test('a wallet created without a limit uses the default limit', () => {
+  const wallets = [
+    createWallet(), createWallet(50), createWallet(50, {}), createWallet(50, undefined),
+    createWallet(50, { spendLimit: undefined }),
+  ];
+  for (const wallet of wallets) {
+    assert.equal(wallet.spendLimit, DEFAULT_SPEND_LIMIT);
   }
-  const wallet = createWallet(Number.MAX_SAFE_INTEGER);
-  assert.equal(spend(wallet, Number.MAX_SAFE_INTEGER), 0);
+});
+
+test('without its own limit, a spend above 10000 throws SpendLimitError, wallet unchanged', () => {
+  const wallet = createWallet(50000);
+  spend(wallet, 1, 'first');
+  const before = snapshot(wallet);
+  assert.throws(
+    () => spend(wallet, 10001, 'too much'),
+    (err) => {
+      assert.ok(err instanceof SpendLimitError);
+      assert.equal(err.limit, 10000);
+      assert.equal(err.requested, 10001);
+      return true;
+    },
+  );
+  assert.deepEqual(wallet, before);
+  assert.throws(() => spend(createWallet(), 10001), SpendLimitError);
+});
+
+test('without its own limit, a spend of exactly 10000 is allowed', () => {
+  const wallet = createWallet(10000);
+  assert.equal(spend(wallet, 10000, 'all'), 0);
+  assert.deepEqual(history(wallet), [{ type: 'spend', amount: 10000, balance: 0, memo: 'all' }]);
+});
+
+test('a wallet keeps its own limit, below or above the default', () => {
+  const below = createWallet(50000, { spendLimit: 500 });
+  assert.equal(below.spendLimit, 500);
+  assert.throws(() => spend(below, 501), { name: 'SpendLimitError', limit: 500, requested: 501 });
+  assert.equal(spend(below, 500), 49500);
+
+  const above = createWallet(50000, { spendLimit: 20000 });
+  assert.equal(above.spendLimit, 20000);
+  assert.equal(spend(above, 20000), 30000);
+  assert.throws(() => spend(above, 20001), { name: 'SpendLimitError', limit: 20000, requested: 20001 });
+
+  const max = createWallet(Number.MAX_SAFE_INTEGER, { spendLimit: Number.MAX_SAFE_INTEGER });
+  assert.equal(spend(max, Number.MAX_SAFE_INTEGER), 0);
+});
+
+test('charge, refund, summary and ledgerToCsv are unaffected by the spend limit', () => {
+  for (const options of [undefined, { spendLimit: 0 }, { spendLimit: 100 }, { spendLimit: 50000 }]) {
+    const wallet = createWallet(0, options);
+    const label = JSON.stringify(options);
+    // charges above any limit are allowed
+    assert.equal(charge(wallet, 60000, 'top-up'), 60000, label);
+    if (wallet.spendLimit >= 100) {
+      spend(wallet, 100, 'coffee');
+      // a refund is not a spend: it is never checked against the limit
+      assert.equal(refund(wallet, 1, 'back'), 60000, label);
+      assert.deepEqual(summary(wallet), { charged: 60000, spent: 100, refunded: 100, balance: 60000 }, label);
+      assert.equal(ledgerToCsv(wallet), [
+        CSV_HEADER,
+        '0,charge,60000,60000,top-up,',
+        '1,spend,100,59900,coffee,',
+        '2,refund,100,60000,back,1',
+      ].join('\r\n'), label);
+    } else {
+      assert.deepEqual(summary(wallet), { charged: 60000, spent: 0, refunded: 0, balance: 60000 }, label);
+      assert.equal(ledgerToCsv(wallet), `${CSV_HEADER}\r\n0,charge,60000,60000,top-up,`, label);
+    }
+  }
+});
+
+test('a refund of a spend above the default limit is allowed', () => {
+  const wallet = createWallet(50000, { spendLimit: 30000 });
+  spend(wallet, 25000);
+  assert.equal(refund(wallet, 0), 50000);
+  assert.deepEqual(summary(wallet), { charged: 0, spent: 25000, refunded: 25000, balance: 50000 });
 });
 
 test('invalid spend limits and options are rejected', () => {

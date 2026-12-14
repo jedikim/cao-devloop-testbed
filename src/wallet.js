@@ -15,18 +15,25 @@ export function assertPoints(value, name) {
  * @typedef {{ type: 'charge' | 'spend', amount: number, balance: number, memo: string | undefined }} ChargeOrSpendEntry
  * @typedef {{ type: 'refund', amount: number, balance: number, memo: string | undefined, refundOf: number }} RefundEntry
  * @typedef {ChargeOrSpendEntry | RefundEntry} LedgerEntry
- * @typedef {{ balance: number, ledger: LedgerEntry[], spendLimit: number | undefined }} Wallet
- *   `spendLimit` caps each single spend; `undefined` means no cap.
+ * @typedef {{ balance: number, ledger: LedgerEntry[], spendLimit: number }} Wallet
+ *   `spendLimit` caps each single spend.
  * @typedef {{ spendLimit?: number }} WalletOptions
  */
 
 /**
- * Creates a wallet with an optional starting balance, an optional spend
- * limit and an empty ledger. The starting balance is not recorded as a
+ * Spend limit of a wallet created without its own `spendLimit`, in points
+ * (product decision on CDL-2).
+ */
+export const DEFAULT_SPEND_LIMIT = 10000;
+
+/**
+ * Creates a wallet with an optional starting balance, a spend limit and an
+ * empty ledger. The starting balance is not recorded as a
  * ledger entry.
  * @param {number} [initial=0]
  * @param {WalletOptions} [options] `spendLimit`: the largest amount a single
- *   spend may take (a non-negative safe integer); omit it for no cap
+ *   spend may take (a non-negative safe integer); omitted means
+ *   DEFAULT_SPEND_LIMIT
  * @returns {Wallet}
  * @throws {RangeError} if `initial` or `spendLimit` is not a non-negative safe integer
  * @throws {TypeError} if `options` is given but is not an object
@@ -36,8 +43,8 @@ export function createWallet(initial = 0, options = {}) {
   if (options === null || typeof options !== 'object') {
     throw new TypeError('options must be an object or omitted');
   }
-  const { spendLimit } = options;
-  if (spendLimit !== undefined) assertPoints(spendLimit, 'spendLimit');
+  const { spendLimit = DEFAULT_SPEND_LIMIT } = options;
+  assertPoints(spendLimit, 'spendLimit');
   return { balance: initial, ledger: [], spendLimit };
 }
 
@@ -136,13 +143,13 @@ export function balanceOf(wallet) {
  * @returns {number} the new balance
  * @throws {RangeError} if `amount` is not a positive safe integer
  * @throws {TypeError} if `memo` is neither a string nor undefined
- * @throws {SpendLimitError} if the wallet has a spend limit and `amount` exceeds it
+ * @throws {SpendLimitError} if `amount` exceeds the wallet's spend limit
  * @throws {InsufficientPointsError} if `amount` exceeds the balance
  */
 export function spend(wallet, amount, memo) {
   assertPositiveAmount(amount);
   assertMemo(memo);
-  if (wallet.spendLimit !== undefined && amount > wallet.spendLimit) {
+  if (amount > wallet.spendLimit) {
     throw new SpendLimitError(wallet.spendLimit, amount);
   }
   if (amount > wallet.balance) {
