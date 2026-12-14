@@ -413,6 +413,10 @@ test('ledgerToCsv quotes memos with comma, quote, CR or LF and doubles quotes', 
     ['a\r\nb', '"a\r\nb"'],
     ["it's plain; =1+1 \t ok", "it's plain; =1+1 \t ok"],
     [' padded ', ' padded '],
+    ['=SUM(A1)', '=SUM(A1)'],
+    ['+1', '+1'],
+    ['-1', '-1'],
+    ['@cmd', '@cmd'],
   ];
   for (const [memo, field] of cases) {
     const wallet = createWallet();
