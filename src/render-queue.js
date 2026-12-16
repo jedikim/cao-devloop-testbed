@@ -8,6 +8,8 @@
  * @typedef {{
  *   add: (job: { id: string, priority?: number }) => Job,
  *   next: () => Job | null,
+ *   complete: (id: string) => Job,
+ *   fail: (id: string) => Job,
  *   stats: () => QueueStats,
  * }} RenderQueue
  */
@@ -23,6 +25,46 @@ export class DuplicateJobError extends Error {
     super(`job ${JSON.stringify(id)} already exists`);
     this.name = 'DuplicateJobError';
     this.id = id;
+  }
+}
+
+/**
+ * Thrown by complete() and fail() when the queue knows no job with the id.
+ */
+export class UnknownJobError extends Error {
+  /**
+   * @param {string} id the id that was asked for
+   */
+  constructor(id) {
+    super(`job ${JSON.stringify(id)} does not exist`);
+    this.name = 'UnknownJobError';
+    this.id = id;
+  }
+}
+
+/**
+ * Thrown by complete() and fail() when the job is not running.
+ */
+export class JobNotRunningError extends Error {
+  /**
+   * @param {string} id the job's id
+   * @param {JobState} state the job's current state
+   */
+  constructor(id, state) {
+    super(`job ${JSON.stringify(id)} is ${state}, not running`);
+    this.name = 'JobNotRunningError';
+    this.id = id;
+    this.state = state;
+  }
+}
+
+/**
+ * Throws a TypeError unless `id` is a non-empty string.
+ * @param {unknown} id
+ */
+function assertId(id) {
+  if (typeof id !== 'string' || id === '') {
+    throw new TypeError('id must be a non-empty string');
   }
 }
 
@@ -87,9 +129,7 @@ export function createRenderQueue(options = {}) {
   function add(job) {
     assertObject(job, 'job');
     const { id, priority = 0 } = job;
-    if (typeof id !== 'string' || id === '') {
-      throw new TypeError('id must be a non-empty string');
-    }
+    assertId(id);
     if (!Number.isSafeInteger(priority)) {
       throw new RangeError('priority must be a safe integer');
     }
@@ -122,6 +162,56 @@ export function createRenderQueue(options = {}) {
   }
 
   /**
+   * Returns the internal record of a running job.
+   * @param {unknown} id
+   * @throws {TypeError} if `id` is not a non-empty string
+   * @throws {UnknownJobError} if the queue knows no job with this id
+   * @throws {JobNotRunningError} if the job is not running
+   */
+  function runningRecord(id) {
+    assertId(id);
+    const record = jobs.get(id);
+    if (record === undefined) throw new UnknownJobError(id);
+    if (record.state !== 'running') throw new JobNotRunningError(id, record.state);
+    return record;
+  }
+
+  /**
+   * Marks a running job done. Its id stays taken.
+   * @param {string} id
+   * @returns {Job} a copy of the job, now done
+   * @throws {TypeError} if `id` is not a non-empty string
+   * @throws {UnknownJobError} if the queue knows no job with this id
+   * @throws {JobNotRunningError} if the job is not running
+   */
+  function complete(id) {
+    const record = runningRecord(id);
+    record.state = 'done';
+    return toJob(record);
+  }
+
+  /**
+   * Records a failed run. If the job has been started fewer than
+   * `maxAttempts` times, it waits again behind every waiting job of the same
+   * priority; otherwise it becomes failed and its id stays taken.
+   * @param {string} id
+   * @returns {Job} a copy of the job, now waiting or failed
+   * @throws {TypeError} if `id` is not a non-empty string
+   * @throws {UnknownJobError} if the queue knows no job with this id
+   * @throws {JobNotRunningError} if the job is not running
+   */
+  function fail(id) {
+    const record = runningRecord(id);
+    if (record.attempts < maxAttempts) {
+      record.state = 'waiting';
+      record.entry = entries++;
+    } else {
+      record.state = 'failed';
+    }
+    return toJob(record);
+  }
+
+  /**
    * Counts the jobs in each state.
    * @returns {QueueStats} a new object on every call
    */
@@ -131,5 +221,5 @@ export function createRenderQueue(options = {}) {
     return counts;
   }
 
-  return Object.freeze({ add, next, stats });
+  return Object.freeze({ add, next, complete, fail, stats });
 }
