@@ -1,0 +1,225 @@
+// A render queue for video production jobs: jobs wait, run, and end done or failed.
+
+/**
+ * @typedef {'waiting' | 'running' | 'done' | 'failed'} JobState
+ * @typedef {{ id: string, priority: number, state: JobState, attempts: number }} Job
+ *   `attempts` counts how many times the job has been started.
+ * @typedef {{ waiting: number, running: number, done: number, failed: number }} QueueStats
+ * @typedef {{
+ *   add: (job: { id: string, priority?: number }) => Job,
+ *   next: () => Job | null,
+ *   complete: (id: string) => Job,
+ *   fail: (id: string) => Job,
+ *   stats: () => QueueStats,
+ * }} RenderQueue
+ */
+
+/**
+ * Thrown by add() when the queue already knows a job with the same id.
+ */
+export class DuplicateJobError extends Error {
+  /**
+   * @param {string} id the id that is already in use
+   */
+  constructor(id) {
+    super(`job ${JSON.stringify(id)} already exists`);
+    this.name = 'DuplicateJobError';
+    this.id = id;
+  }
+}
+
+/**
+ * Thrown by complete() and fail() when the queue knows no job with the id.
+ */
+export class UnknownJobError extends Error {
+  /**
+   * @param {string} id the id that was asked for
+   */
+  constructor(id) {
+    super(`job ${JSON.stringify(id)} does not exist`);
+    this.name = 'UnknownJobError';
+    this.id = id;
+  }
+}
+
+/**
+ * Thrown by complete() and fail() when the job is not running.
+ */
+export class JobNotRunningError extends Error {
+  /**
+   * @param {string} id the job's id
+   * @param {JobState} state the job's current state
+   */
+  constructor(id, state) {
+    super(`job ${JSON.stringify(id)} is ${state}, not running`);
+    this.name = 'JobNotRunningError';
+    this.id = id;
+    this.state = state;
+  }
+}
+
+/**
+ * Throws a TypeError unless `id` is a non-empty string.
+ * @param {unknown} id
+ */
+function assertId(id) {
+  if (typeof id !== 'string' || id === '') {
+    throw new TypeError('id must be a non-empty string');
+  }
+}
+
+/**
+ * Throws a RangeError unless `value` is a positive safe integer.
+ * @param {unknown} value
+ * @param {string} name
+ */
+function assertPositiveInteger(value, name) {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new RangeError(`${name} must be a positive safe integer`);
+  }
+}
+
+/**
+ * Throws a TypeError unless `value` is a non-null object.
+ * @param {unknown} value
+ * @param {string} name
+ */
+function assertObject(value, name) {
+  if (value === null || typeof value !== 'object') {
+    throw new TypeError(`${name} must be an object`);
+  }
+}
+
+/**
+ * Returns a copy of an internal job record that callers may keep or change.
+ * @param {{ id: string, priority: number, state: JobState, attempts: number }} record
+ * @returns {Job}
+ */
+function toJob({ id, priority, state, attempts }) {
+  return { id, priority, state, attempts };
+}
+
+/**
+ * Creates an empty render queue.
+ * @param {{ maxAttempts?: number }} [options] `maxAttempts`: the total number of
+ *   times a job may be started (a positive safe integer, default 3)
+ * @returns {RenderQueue} a frozen object; every job it returns is a copy
+ * @throws {TypeError} if `options` is given but is not an object
+ * @throws {RangeError} if `maxAttempts` is not a positive safe integer
+ */
+export function createRenderQueue(options = {}) {
+  assertObject(options, 'options');
+  const { maxAttempts = 3 } = options;
+  assertPositiveInteger(maxAttempts, 'maxAttempts');
+
+  /** Every job the queue knows, in any state, by id. */
+  const jobs = new Map();
+  /** Increases each time a job enters the waiting state; orders equal priorities. */
+  let entries = 0;
+
+  /**
+   * Puts a new job in the waiting state.
+   * @param {{ id: string, priority?: number }} job `id`: a non-empty string not
+   *   used by any job the queue knows; `priority`: a safe integer, higher runs first
+   * @returns {Job} a copy of the new job
+   * @throws {TypeError} if `job` is not an object or `id` is not a non-empty string
+   * @throws {RangeError} if `priority` is not a safe integer
+   * @throws {DuplicateJobError} if the queue already knows a job with this id
+   */
+  function add(job) {
+    assertObject(job, 'job');
+    const { id, priority = 0 } = job;
+    assertId(id);
+    if (!Number.isSafeInteger(priority)) {
+      throw new RangeError('priority must be a safe integer');
+    }
+    if (jobs.has(id)) {
+      throw new DuplicateJobError(id);
+    }
+    const record = { id, priority, state: 'waiting', attempts: 0, entry: entries++ };
+    jobs.set(id, record);
+    return toJob(record);
+  }
+
+  /**
+   * Starts the waiting job with the highest priority; among equal priorities,
+   * the one that entered the waiting state first.
+   * @returns {Job | null} a copy of the started job, or null if none is waiting
+   */
+  function next() {
+    let best = null;
+    for (const record of jobs.values()) {
+      if (record.state !== 'waiting') continue;
+      if (best === null || record.priority > best.priority
+        || (record.priority === best.priority && record.entry < best.entry)) {
+        best = record;
+      }
+    }
+    if (best === null) return null;
+    best.state = 'running';
+    best.attempts += 1;
+    return toJob(best);
+  }
+
+  /**
+   * Returns the internal record of a running job.
+   * @param {unknown} id
+   * @throws {TypeError} if `id` is not a non-empty string
+   * @throws {UnknownJobError} if the queue knows no job with this id
+   * @throws {JobNotRunningError} if the job is not running
+   */
+  function runningRecord(id) {
+    assertId(id);
+    const record = jobs.get(id);
+    if (record === undefined) throw new UnknownJobError(id);
+    if (record.state !== 'running') throw new JobNotRunningError(id, record.state);
+    return record;
+  }
+
+  /**
+   * Marks a running job done. Its id stays taken.
+   * @param {string} id
+   * @returns {Job} a copy of the job, now done
+   * @throws {TypeError} if `id` is not a non-empty string
+   * @throws {UnknownJobError} if the queue knows no job with this id
+   * @throws {JobNotRunningError} if the job is not running
+   */
+  function complete(id) {
+    const record = runningRecord(id);
+    record.state = 'done';
+    return toJob(record);
+  }
+
+  /**
+   * Records a failed run. If the job has been started fewer than
+   * `maxAttempts` times, it waits again behind every waiting job of the same
+   * priority; otherwise it becomes failed and its id stays taken.
+   * @param {string} id
+   * @returns {Job} a copy of the job, now waiting or failed
+   * @throws {TypeError} if `id` is not a non-empty string
+   * @throws {UnknownJobError} if the queue knows no job with this id
+   * @throws {JobNotRunningError} if the job is not running
+   */
+  function fail(id) {
+    const record = runningRecord(id);
+    if (record.attempts < maxAttempts) {
+      record.state = 'waiting';
+      record.entry = entries++;
+    } else {
+      record.state = 'failed';
+    }
+    return toJob(record);
+  }
+
+  /**
+   * Counts the jobs in each state.
+   * @returns {QueueStats} a new object on every call
+   */
+  function stats() {
+    const counts = { waiting: 0, running: 0, done: 0, failed: 0 };
+    for (const record of jobs.values()) counts[record.state] += 1;
+    return counts;
+  }
+
+  return Object.freeze({ add, next, complete, fail, stats });
+}

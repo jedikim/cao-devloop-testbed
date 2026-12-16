@@ -18,7 +18,40 @@ What to look at:
 - **Check runs** `codex/build-test` and `fable/final-review` on each pull request.
 - **Reviews** by the kit's GitHub App: the conductor's approval or change request.
 
-The project itself is a tiny dependency-free points wallet (`src/wallet.js`).
+The project itself is two tiny dependency-free modules: a points wallet (`src/wallet.js`) and a
+render queue for video production jobs (`src/render-queue.js`).
+
+## Render queue example
+
+Jobs run highest priority first; equal priorities run in the order they entered the queue. A
+failed job is retried at the end of its own priority until it has been started `maxAttempts`
+times. Each `// →` comment is what that `console.log` prints (`test/readme.test.js` runs this
+example and checks every one).
+
+```js
+import { createRenderQueue } from './src/render-queue.js';
+
+const queue = createRenderQueue({ maxAttempts: 2 });
+queue.add({ id: 'trailer', priority: 1 });
+queue.add({ id: 'teaser', priority: 1 });
+queue.add({ id: 'final-cut', priority: 5 });
+
+console.log(queue.next().id); // → final-cut
+queue.complete('final-cut');
+
+console.log(queue.next().id); // → trailer
+console.log(queue.fail('trailer')); // → { id: 'trailer', priority: 1, state: 'waiting', attempts: 1 }
+
+console.log(queue.next().id); // → teaser
+queue.complete('teaser');
+
+console.log(queue.next()); // → { id: 'trailer', priority: 1, state: 'running', attempts: 2 }
+queue.complete('trailer');
+
+console.log(queue.stats()); // → { waiting: 0, running: 0, done: 3, failed: 0 }
+```
+
+## Checks
 
 ```sh
 npm test
