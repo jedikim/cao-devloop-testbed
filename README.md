@@ -19,13 +19,15 @@ What to look at:
 - **Reviews** by the kit's GitHub App: the conductor's approval or change request.
 
 The project itself is two tiny dependency-free modules: a points wallet (`src/wallet.js`) and a
-render queue for video production jobs (`src/render-queue.js`).
+render queue for video production jobs (`src/render-queue.js`). Both export CSV through the
+shared helper `src/csv.js`.
 
 ## Render queue example
 
 Jobs run highest priority first; equal priorities run in the order they entered the queue. A
 failed job is retried at the end of its own priority until it has been started `maxAttempts`
-times. Each `// →` comment is what that `console.log` prints (`test/readme.test.js` runs this
+times. `toCsv()` lists every job in the order it was first added, for opening in a spreadsheet.
+Each `// →` comment is what that `console.log` prints (`test/readme.test.js` runs this
 example and checks every one).
 
 ```js
@@ -49,6 +51,7 @@ console.log(queue.next()); // → { id: 'trailer', priority: 1, state: 'running'
 queue.complete('trailer');
 
 console.log(queue.stats()); // → { waiting: 0, running: 0, done: 3, failed: 0 }
+console.log(JSON.stringify(queue.toCsv())); // → "id,priority,state,attempts\r\ntrailer,1,done,2\r\nteaser,1,done,1\r\nfinal-cut,5,done,1"
 ```
 
 ## Checks

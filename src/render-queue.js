@@ -1,5 +1,7 @@
 // A render queue for video production jobs: jobs wait, run, and end done or failed.
 
+import { formatCsv } from './csv.js';
+
 /**
  * @typedef {'waiting' | 'running' | 'done' | 'failed'} JobState
  * @typedef {{ id: string, priority: number, state: JobState, attempts: number }} Job
@@ -11,6 +13,7 @@
  *   complete: (id: string) => Job,
  *   fail: (id: string) => Job,
  *   stats: () => QueueStats,
+ *   toCsv: () => string,
  * }} RenderQueue
  */
 
@@ -99,6 +102,9 @@ function toJob({ id, priority, state, attempts }) {
   return { id, priority, state, attempts };
 }
 
+/** Columns written by toCsv(). */
+const QUEUE_CSV_HEADER = ['id', 'priority', 'state', 'attempts'];
+
 /**
  * Creates an empty render queue.
  * @param {{ maxAttempts?: number }} [options] `maxAttempts`: the total number of
@@ -112,7 +118,7 @@ export function createRenderQueue(options = {}) {
   const { maxAttempts = 3 } = options;
   assertPositiveInteger(maxAttempts, 'maxAttempts');
 
-  /** Every job the queue knows, in any state, by id. */
+  /** Every job the queue knows, in any state, by id; Map order is the order jobs were first added. */
   const jobs = new Map();
   /** Increases each time a job enters the waiting state; orders equal priorities. */
   let entries = 0;
@@ -212,6 +218,18 @@ export function createRenderQueue(options = {}) {
   }
 
   /**
+   * Exports every job, in any state, as RFC 4180 CSV: the header
+   * `id,priority,state,attempts`, then one row per job in the order jobs were
+   * first added (a retried job keeps its place), joined with CRLF and no
+   * trailing line break. Reads the queue only.
+   * @returns {string}
+   */
+  function toCsv() {
+    const rows = [...jobs.values()].map(({ id, priority, state, attempts }) => [id, priority, state, attempts]);
+    return formatCsv(QUEUE_CSV_HEADER, rows);
+  }
+
+  /**
    * Counts the jobs in each state.
    * @returns {QueueStats} a new object on every call
    */
@@ -221,5 +239,5 @@ export function createRenderQueue(options = {}) {
     return counts;
   }
 
-  return Object.freeze({ add, next, complete, fail, stats });
+  return Object.freeze({ add, next, complete, fail, stats, toCsv });
 }

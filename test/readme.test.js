@@ -48,7 +48,7 @@ function run(code) {
 
 test('the README render queue example uses every queue function', () => {
   const code = renderQueueExample();
-  for (const name of ['createRenderQueue(', '.add(', '.next(', '.complete(', '.fail(', '.stats(']) {
+  for (const name of ['createRenderQueue(', '.add(', '.next(', '.complete(', '.fail(', '.stats(', '.toCsv(']) {
     assert.ok(code.includes(name), `example does not use ${name}`);
   }
 });
