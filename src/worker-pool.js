@@ -45,7 +45,9 @@ export class JobNotHeldError extends Error {
  * than `timeoutMs` counts as failed: the pool reports it with queue.fail(),
  * which decides whether it waits again. take(), complete() and fail() handle
  * time-outs first; to handle them without other calls, run expire() regularly.
- * Jobs taken through the pool must be reported through the pool.
+ * Once a queue has a pool, its jobs are taken (queue.next()) and reported
+ * (queue.complete(), queue.fail()) only through the pool; the pool keeps its
+ * holdings right only for jobs that go through it.
  * @param {{ queue: { next: Function, complete: Function, fail: Function }, timeoutMs: number,
  *   now?: () => number }} options `now` returns milliseconds (default Date.now)
  * @returns {{ addWorker: Function, take: Function, complete: Function, fail: Function,
@@ -137,6 +139,8 @@ export function createWorkerPool(options) {
     if (holdings.filter((h) => h.workerId === workerId).length >= workers.get(workerId)) return null;
     const job = queue.next();
     if (job === null) return null;
+    // the job was waiting, so any holding of its id is stale (reported to the queue directly)
+    holdings = holdings.filter((h) => h.id !== job.id);
     holdings.push({ workerId, id: job.id, attempts: job.attempts, since: time });
     return { ...job };
   }

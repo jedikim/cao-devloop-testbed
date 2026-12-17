@@ -192,3 +192,26 @@ test('a job id that is not a non-empty string is a TypeError', () => {
     assert.throws(() => pool.complete('w1', { id, attempts: 1 }), { name: 'TypeError', message: 'job.id must be a non-empty string' });
   }
 });
+
+test('after a direct queue.fail(), a new take by another worker makes the old holding stale', () => {
+  const scenario = () => {
+    const { pool, clock, queue } = setup({ maxAttempts: 2, ids: ['a'] });
+    const old = pool.take('w1'); // attempt 1
+    queue.fail('a'); // reported directly, a waits again
+    clock.time += 50;
+    const current = pool.take('w2'); // attempt 2
+    return { pool, clock, queue, old, current };
+  };
+  for (const report of ['complete', 'fail']) {
+    const { pool, queue, old, current } = scenario();
+    assert.throws(() => pool[report]('w1', old), notHeld, report);
+    assert.deepEqual(queue.stats(), { waiting: 0, running: 1, done: 0, failed: 0 });
+    assert.equal(pool.complete('w2', current).state, 'done');
+  }
+  const { pool, clock, old, current } = scenario();
+  clock.time += 51; // past w1's old limit, within w2's
+  assert.deepEqual(pool.expire(), []);
+  assert.throws(() => pool.complete('w1', old), notHeld);
+  assert.deepEqual(pool.complete('w2', current), { id: 'a', priority: 0, state: 'done', attempts: 2 });
+  assert.equal(pool.take('w1'), null); // w1's place is free again; nothing waits
+});

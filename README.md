@@ -67,7 +67,9 @@ then `createRenderQueue({ log })`. Every successful `add`, `next`, `complete` an
 Several workers can share one queue through a pool: `createWorkerPool({ queue, timeoutMs })`, then
 `pool.addWorker({ id, limit })`. `pool.take(workerId)` starts the next job for that worker, or gives
 `null` when nothing waits or the worker already holds `limit` jobs. The worker reports the job it was
-given with `pool.complete(workerId, job)` or `pool.fail(workerId, job)`, never directly to the queue.
+given with `pool.complete(workerId, job)` or `pool.fail(workerId, job)`. Once a queue has a pool,
+its jobs are taken and reported only through the pool, never with `queue.next()`, `queue.complete()`
+or `queue.fail()` directly.
 A job held for more than `timeoutMs` milliseconds is failed through `queue.fail()`, which decides
 whether it waits again; a late report of it is rejected. `take`, `complete` and `fail` handle
 time-outs first; to handle them without other calls, run `pool.expire()` regularly.
