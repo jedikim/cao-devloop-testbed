@@ -18,14 +18,16 @@ What to look at:
 - **Check runs** `codex/build-test` and `fable/final-review` on each pull request.
 - **Reviews** by the kit's GitHub App: the conductor's approval or change request.
 
-The project itself is two tiny dependency-free modules: a points wallet (`src/wallet.js`) and a
-render queue for video production jobs (`src/render-queue.js`).
+The project itself has two small dependency-free features: a points wallet (`src/wallet.js`) and
+a render queue for video production jobs (`src/render-queue.js`). Both export CSV through a shared
+helper (`src/csv.js`).
 
 ## Render queue example
 
 Jobs run highest priority first; equal priorities run in the order they entered the queue. A
 failed job is retried at the end of its own priority until it has been started `maxAttempts`
-times. Each `// →` comment is what that `console.log` prints (`test/readme.test.js` runs this
+times. `toCsv()` lists every job in the order it was first added, for opening in a spreadsheet.
+Each `// →` comment is what that `console.log` prints (`test/readme.test.js` runs this
 example and checks every one).
 
 ```js
@@ -49,7 +51,39 @@ console.log(queue.next()); // → { id: 'trailer', priority: 1, state: 'running'
 queue.complete('trailer');
 
 console.log(queue.stats()); // → { waiting: 0, running: 0, done: 3, failed: 0 }
+console.log(JSON.stringify(queue.toCsv())); // → "id,priority,state,attempts\r\ntrailer,1,done,2\r\nteaser,1,done,1\r\nfinal-cut,5,done,1"
 ```
+
+## Errors
+
+Every error is thrown before anything changes: the wallet or queue is left as it was. `TypeError`
+and `RangeError` are JavaScript's built-in errors; only the custom error classes are exported, each
+from the module named in its "Thrown by" cell. An optional value that is omitted or `undefined`
+uses its default (`initial` 0, `spendLimit` `DEFAULT_SPEND_LIMIT`, `maxAttempts` 3, `priority` 0)
+or, for `options` and `memo`, counts as omitted. Functions that take a wallet expect one made by
+`createWallet()`.
+
+| Error | Thrown by | When |
+|---|---|---|
+| `TypeError` | `createWallet(initial, options)` | `options` is given but is not an object |
+| `TypeError` | `charge()`, `spend()`, `refund()` | `memo` is neither a string nor omitted |
+| `TypeError` | `createRenderQueue(options)` | `options` is given but is not an object |
+| `TypeError` | `queue.add(job)` | `job` is not an object, or `job.id` is not a non-empty string |
+| `TypeError` | `queue.complete(id)`, `queue.fail(id)` | `id` is not a non-empty string |
+| `RangeError` | `assertPoints(value, name)` | `value` is not a non-negative safe integer |
+| `RangeError` | `createWallet(initial, options)` | `initial`, or `options.spendLimit` when given, is not a non-negative safe integer |
+| `RangeError` | `charge(wallet, amount, memo)` | `amount` is not a positive safe integer, or the new balance would exceed `Number.MAX_SAFE_INTEGER` |
+| `RangeError` | `spend(wallet, amount, memo)` | `amount` is not a positive safe integer |
+| `RangeError` | `refund(wallet, index, memo)` | the ledger is empty, `index` is not an integer position in the ledger, or the new balance would exceed `Number.MAX_SAFE_INTEGER` |
+| `RangeError` | `summary(wallet)` | the charged, spent or refunded total would exceed `Number.MAX_SAFE_INTEGER` |
+| `RangeError` | `createRenderQueue(options)` | `options.maxAttempts` is not a positive safe integer |
+| `RangeError` | `queue.add(job)` | `job.priority` is not a safe integer |
+| `SpendLimitError` | `spend()` (`src/wallet.js`) | `amount` is above the wallet's spend limit: its own, or `DEFAULT_SPEND_LIMIT` (10000). Carries `limit` and `requested`. Checked before the balance |
+| `InsufficientPointsError` | `spend()` (`src/wallet.js`) | `amount` is above the balance. Carries `available` and `requested` |
+| `RefundError` | `refund()` (`src/wallet.js`) | `code: 'NOT_A_SPEND'`: the entry at `index` is a charge or a refund. `code: 'ALREADY_REFUNDED'`: that spend was refunded before. Carries `code` and `index` |
+| `DuplicateJobError` | `queue.add(job)` (`src/render-queue.js`) | the queue already knows `job.id`, whatever the job's state. Carries `id` |
+| `UnknownJobError` | `queue.complete(id)`, `queue.fail(id)` (`src/render-queue.js`) | the queue knows no job with `id`. Carries `id` |
+| `JobNotRunningError` | `queue.complete(id)`, `queue.fail(id)` (`src/render-queue.js`) | the job is waiting, done or failed. Carries `id` and `state` |
 
 ## Checks
 

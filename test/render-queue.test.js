@@ -177,7 +177,7 @@ test('changing returned jobs, stats or the queue object does not change the queu
   assert.ok(Object.isFrozen(queue));
   assert.throws(() => { queue.next = () => ({ id: 'fake' }); }, TypeError);
   assert.throws(() => { queue.extra = true; }, TypeError);
-  assert.deepEqual(Object.keys(queue).sort(), ['add', 'complete', 'fail', 'next', 'stats']);
+  assert.deepEqual(Object.keys(queue).sort(), ['add', 'complete', 'fail', 'next', 'stats', 'toCsv']);
 });
 
 test('the input object is read once, so a getter cannot slip past validation', () => {
@@ -384,4 +384,88 @@ test('jobs returned by complete and fail are copies', () => {
   assert.deepEqual(queue.stats(), { waiting: 1, running: 0, done: 1, failed: 0 });
   assert.deepEqual(queue.next(), { id: 'a', priority: 0, state: 'running', attempts: 2 });
   assert.throws(() => queue.complete('b'), JobNotRunningError);
+});
+
+const QUEUE_CSV_HEADER = 'id,priority,state,attempts';
+
+test('toCsv of an empty queue is the header only', () => {
+  assert.equal(createRenderQueue().toCsv(), QUEUE_CSV_HEADER);
+});
+
+test('toCsv lists jobs in all four states, CRLF between rows, no trailing line break', () => {
+  const queue = queueInEveryState(); // added d, f, r, w, w2 with maxAttempts 1
+  assert.equal(queue.toCsv(), [
+    QUEUE_CSV_HEADER,
+    'd,3,done,1',
+    'f,2,failed,1',
+    'r,1,running,1',
+    'w,0,waiting,0',
+    'w2,0,waiting,0',
+  ].join('\r\n'));
+});
+
+test('toCsv keeps the order jobs first entered, across mixed priorities and retries', () => {
+  const queue = createRenderQueue({ maxAttempts: 3 });
+  addAll(queue, [['low', -1], ['a', 1], ['high', 9], ['b', 1]]);
+  start(queue, 'high');
+  start(queue, 'a');
+  queue.fail('a'); // waits again, behind b in run order
+  queue.complete('high');
+  assert.equal(queue.toCsv(), [
+    QUEUE_CSV_HEADER,
+    'low,-1,waiting,0',
+    'a,1,waiting,1',
+    'high,9,done,1',
+    'b,1,waiting,0',
+  ].join('\r\n'));
+  assert.deepEqual(drain(queue), ['b', 'a', 'low']);
+  assert.equal(queue.toCsv(), [
+    QUEUE_CSV_HEADER,
+    'low,-1,running,1',
+    'a,1,running,2',
+    'high,9,done,1',
+    'b,1,running,1',
+  ].join('\r\n'));
+});
+
+test('toCsv quotes ids with comma, quote, CR or LF so each stays one cell', () => {
+  const cases = [
+    ['a,b', '"a,b"'],
+    ['say "hi"', '"say ""hi"""'],
+    ['"', '""""'],
+    ['cr\rid', '"cr\rid"'],
+    ['lf\nid', '"lf\nid"'],
+    ['crlf\r\nid', '"crlf\r\nid"'],
+    ["plain-id_1 =x 'y'", "plain-id_1 =x 'y'"],
+  ];
+  for (const [id, field] of cases) {
+    const queue = createRenderQueue();
+    queue.add({ id, priority: 2 });
+    assert.equal(queue.toCsv(), `${QUEUE_CSV_HEADER}\r\n${field},2,waiting,0`, inspect(id));
+  }
+});
+
+test('toCsv does not change stats, next() order or attempts', () => {
+  const build = () => {
+    const queue = createRenderQueue({ maxAttempts: 2 });
+    addAll(queue, [['a', 1], ['b', 1], ['c', 0]]);
+    start(queue, 'a');
+    queue.fail('a');
+    return queue;
+  };
+  const plain = build();
+  const exported = build();
+  const csv = exported.toCsv();
+  assert.equal(exported.toCsv(), csv);
+  assert.deepEqual(exported.stats(), plain.stats());
+  const run = (queue) => {
+    const jobs = [];
+    for (let job = queue.next(); job !== null; job = queue.next()) {
+      jobs.push(job);
+      exported.toCsv();
+    }
+    return jobs;
+  };
+  assert.deepEqual(run(exported), run(plain));
+  assert.deepEqual(exported.stats(), plain.stats());
 });

@@ -34,3 +34,38 @@ by two reviewers, and verified again as a pull request before it merges.
 - Every behaviour change comes with a test in `test/` that fails without the change.
 - Keep functions small and documented with JSDoc.
 - Never commit secrets, `.env` files, local paths or machine names.
+
+<!-- devloop-tools:start semble=0.9.1 chunkhound=6.2.0 -->
+## Finding code
+
+Written by cao-devloop-kit (`bin/agent_tools.py write`). Do not edit this section: change the kit's
+settings. Notes of your own go outside it.
+
+Before you change code, find where the change belongs and whether something like it exists already.
+For an exact name, or for every place a string occurs, `rg` or `grep` is still the right tool.
+What a tool returns is a hint: read the file before you rely on it. If a command is missing or
+fails, go on without it; do not install or repair it.
+
+### semble: find code by what it does
+
+```sh
+semble search "retry a failed job" . --max-snippet-lines 10    # also: --content docs, config or all
+semble find-related src/queue.js 42 .                          # code that resembles this line
+```
+
+It runs on this machine and follows the files by itself. Go straight to the file and line it names;
+do not search for the same thing a second time.
+
+### ChunkHound: questions that span many files (the developer)
+
+```sh
+chunkhound index .                                             # first: bring the index up to date
+chunkhound research "How does a job get from waiting to done?" .
+chunkhound search "points limit" . --commit-range main..HEAD   # only what these commits changed
+```
+
+Use it for a question you would otherwise answer by reading many files, not for a single lookup. It
+sends code to the model providers set on this machine and costs money. When `index` reports errors,
+the index has gaps, and "not found" proves nothing. A later run neither fills nor mentions them:
+only `chunkhound index . --force-reindex` does.
+<!-- devloop-tools:end -->

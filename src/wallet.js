@@ -1,5 +1,7 @@
 // A tiny points wallet. Agents extend this module one Jira task at a time.
 
+import { formatCsv } from './csv.js';
+
 /**
  * Throws a RangeError unless `value` is a non-negative safe integer.
  * @param {unknown} value
@@ -255,20 +257,8 @@ export function summary(wallet) {
   return { ...totals, balance: wallet.balance };
 }
 
-/** Header row written by ledgerToCsv(). */
-const CSV_HEADER = 'index,type,amount,balance,memo,refund_of';
-
-/**
- * Formats one CSV field per RFC 4180: values containing a comma, a double
- * quote, CR or LF are quoted with inner quotes doubled; others are unchanged.
- * `undefined` becomes an empty field.
- * @param {string | number | undefined} value
- * @returns {string}
- */
-function csvField(value) {
-  const text = value === undefined ? '' : String(value);
-  return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
-}
+/** Columns written by ledgerToCsv(). */
+const LEDGER_CSV_HEADER = ['index', 'type', 'amount', 'balance', 'memo', 'refund_of'];
 
 /**
  * Exports the ledger as RFC 4180 CSV: the header row
@@ -280,7 +270,7 @@ function csvField(value) {
  */
 export function ledgerToCsv(wallet) {
   const rows = wallet.ledger.map((entry, index) =>
-    [index, entry.type, entry.amount, entry.balance, entry.memo, entry.refundOf].map(csvField).join(','),
+    [index, entry.type, entry.amount, entry.balance, entry.memo, entry.refundOf],
   );
-  return [CSV_HEADER, ...rows].join('\r\n');
+  return formatCsv(LEDGER_CSV_HEADER, rows);
 }
