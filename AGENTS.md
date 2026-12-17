@@ -41,31 +41,39 @@ by two reviewers, and verified again as a pull request before it merges.
 Written by cao-devloop-kit (`bin/agent_tools.py write`). Do not edit this section: change the kit's
 settings. Notes of your own go outside it.
 
-Before you change code, find where the change belongs and whether something like it exists already.
-For an exact name, or for every place a string occurs, `rg` or `grep` is still the right tool.
-What a tool returns is a hint: read the file before you rely on it. If a command is missing or
-fails, go on without it; do not install or repair it.
+Each tool has one job. For an exact name, or for every place a string occurs, `rg` or `grep` is still
+the right one. What a tool returns is a hint: read the file before you rely on it. If a command is
+missing or fails, go on without it; do not install or repair it.
 
-### semble: find code by what it does
+### semble: is there something like this already?
 
 ```sh
 semble search "retry a failed job" . --max-snippet-lines 10    # also: --content docs, config or all
 semble find-related FILE LINE .                                # code that resembles that line
 ```
 
-It runs on this machine and follows the files by itself. Go straight to the file and line it names;
-do not search for the same thing a second time.
+- Writing code: once for each function or check you are about to add, before you write it. Use what
+  is there, or share it.
+- Reviewing: once for each function or check the change adds. Code that does the same a second time,
+  or another place that needed the same change, is a finding.
 
-### ChunkHound: questions that span many files (the developer)
+It runs on this machine in a second or two and follows the files by itself. Go straight to the file
+and line it names; do not search for the same thing a second time.
+
+### ChunkHound: how do these parts work together? (the developer)
 
 ```sh
 chunkhound index .                                             # first: bring the index up to date
-chunkhound research "How does a job get from waiting to done?" .
+chunkhound research --path-filter SOURCE/ "How does a job get from waiting to done?" .
 chunkhound search "points limit" . --commit-range origin/main..HEAD   # only what this branch changed
 ```
 
-Use it for a question you would otherwise answer by reading many files, not for a single lookup. It
-sends code to the model providers set on this machine and costs money. When `index` reports errors,
-the index has gaps, and "not found" proves nothing. A later run neither fills nor mentions them:
-only `chunkhound index . --force-reindex` does.
+One question, when the task has a `MAP` line, or when the parts it joins are too much to read in a few
+minutes; never for a single lookup, and not in a small repository: there semble and reading are faster.
+`SOURCE/` is the folder that holds the code: without it, old documents and task records push the code
+itself out of the answer. Then read the places it names.
+
+It takes about a minute, sends code to the model providers set on this machine and costs money. When
+`index` reports errors, the index has gaps, and "not found" proves nothing. A later run neither fills
+nor mentions them: only `chunkhound index . --force-reindex` does.
 <!-- devloop-tools:end -->
