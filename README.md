@@ -80,8 +80,9 @@ A customer orders a render through `const orders = createRenderOrders({ maxAttem
 job (rush first), and `orders.get(number)` returns `{ number, jobId, price, state, refunded,
 ledgerIndex }`. Workers run the jobs through `orders.queue`, which has no `add`. When a job finally
 fails, the price is refunded to the wallet that paid, once: a spend already refunded by hand is not
-paid a second time. A refund that could not be made (the balance would pass
-`Number.MAX_SAFE_INTEGER`) can be made by hand at `ledgerIndex`. `refunded` is read from the wallet,
+paid a second time. If the refund cannot be made (the balance would pass `Number.MAX_SAFE_INTEGER`),
+the order stays `failed` with `refunded` 0 until the wallet has room and somebody refunds it by hand
+at `ledgerIndex`. `refunded` is read from the wallet,
 so it shows the price in both cases, and 0 until a refund is made.
 
 ## Errors

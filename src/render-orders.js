@@ -4,7 +4,7 @@
 import { renderPrice } from './pricing.js';
 import { createRenderQueue } from './render-queue.js';
 import { assertObject, assertOptionalJobLog, assertPositiveInteger } from './validate.js';
-import { refund, spend } from './wallet.js';
+import { findRefund, refund, spend } from './wallet.js';
 
 /**
  * @typedef {{ number: number, jobId: string, price: number,
@@ -29,8 +29,9 @@ const STATE_AFTER = { added: 'waiting', started: 'running', completed: 'done', r
  * a log of the desk, which follows each order's state and, when a job finally
  * fails, refunds the order's spend with refund(); refund() itself refuses a
  * second refund of the same spend. A spend already refunded by hand is not
- * paid a second time. A refund that could not be made (the balance would
- * exceed Number.MAX_SAFE_INTEGER) can be made by hand at `ledgerIndex`.
+ * paid a second time. If the refund cannot be made (the balance would exceed
+ * Number.MAX_SAFE_INTEGER), the order stays `failed` with `refunded` 0 until
+ * the wallet has room and somebody refunds it by hand at `ledgerIndex`.
  * `refunded` is read from the wallet's ledger, so it shows the price in both
  * cases, whenever the refund was made.
  * @param {{ maxAttempts?: number, log?: { record: Function } }} [options]
@@ -79,8 +80,7 @@ export function createRenderOrders(options = {}) {
    * @returns {Order}
    */
   function toOrder({ number, jobId, price, state, ledgerIndex, wallet }) {
-    const entry = wallet.ledger.find((e) => e.type === 'refund' && e.refundOf === ledgerIndex);
-    return { number, jobId, price, state, refunded: entry?.amount ?? 0, ledgerIndex };
+    return { number, jobId, price, state, refunded: findRefund(wallet, ledgerIndex)?.amount ?? 0, ledgerIndex };
   }
 
   /**

@@ -182,6 +182,18 @@ function assertLedgerIndex(wallet, index) {
 }
 
 /**
+ * Returns a copy of the refund entry of the spend at ledger position `index`,
+ * or undefined when that spend has not been refunded.
+ * @param {Wallet} wallet
+ * @param {number} index
+ * @returns {RefundEntry | undefined}
+ */
+export function findRefund(wallet, index) {
+  const entry = wallet.ledger.find((e) => e.type === 'refund' && e.refundOf === index);
+  return entry === undefined ? undefined : { ...entry };
+}
+
+/**
  * Refunds the spend at ledger position `index`: adds its amount back to the
  * balance and records a `refund` entry whose `refundOf` is that index.
  * Each spend can be refunded once. Any failure leaves the wallet unchanged.
@@ -202,7 +214,7 @@ export function refund(wallet, index, memo) {
   if (entry.type !== 'spend') {
     throw new RefundError('NOT_A_SPEND', position, `ledger entry ${position} is a ${entry.type}, not a spend`);
   }
-  if (wallet.ledger.some((e) => e.type === 'refund' && e.refundOf === position)) {
+  if (findRefund(wallet, position) !== undefined) {
     throw new RefundError('ALREADY_REFUNDED', position, `spend at ledger entry ${position} was already refunded`);
   }
   const balance = wallet.balance + entry.amount;

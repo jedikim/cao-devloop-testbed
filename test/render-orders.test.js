@@ -22,6 +22,7 @@ test('place spends the price, queues the job and returns the order; rush goes fi
   assert.equal(orders.place({ wallet, seconds: 30, resolution: '720p', rush: true }).number, 2); // 60 * 1.5
   assert.deepEqual(history(wallet).map((e) => [e.type, e.amount, e.memo]),
     [['charge', 1, 'gift'], ['spend', 300, 'render order 1'], ['spend', 90, 'render order 2']]);
+  assert.deepEqual(orders.queue.toCsv().split('\r\n').slice(1), ['order-1,0,waiting,0', 'order-2,1,waiting,0']);
   assert.equal(orders.queue.next().id, 'order-2');
   assert.equal(orders.get(2).state, 'running');
   orders.queue.complete('order-2');
@@ -39,6 +40,8 @@ test('a rejected order changes nothing: wallet, queue, log and the next number',
     [(resolution) => orders.place({ wallet, seconds: 1, resolution }), ['8k'], 'RangeError', 'resolution must be one of 720p, 1080p, 4k'],
     [(rush) => orders.place({ wallet, ...short, rush }), ['yes'], 'TypeError', 'rush must be a boolean or omitted'],
     [(request) => orders.place(request), [null], 'TypeError', 'request must be an object'],
+    [(seconds) => orders.place({ wallet, seconds, resolution: '720p' }), [0], 'RangeError', 'seconds must be a positive safe integer'],
+    [(seconds) => orders.place({ wallet, seconds, resolution: '4k' }), [Number.MAX_SAFE_INTEGER], 'RangeError', 'price would exceed Number.MAX_SAFE_INTEGER'],
   ]);
   assert.throws(() => orders.place({ wallet: null, ...short }), TypeError);
   assert.deepEqual([JSON.stringify(wallet), orders.queue.stats().waiting, log.entries()], [before, 0, []]);
@@ -61,10 +64,12 @@ test('a final failure refunds the order once, to the wallet that paid; a retry r
   assert.deepEqual([1, 2, 3].map((n) => [orders.get(n).state, orders.get(n).refunded]),
     [['failed', 50], ['failed', 50], ['waiting', 0]]);
   assert.deepEqual([balanceOf(w1), balanceOf(w2)], [404, 500]);
-  assert.deepEqual(history(w1).at(-1), { type: 'refund', amount: 50, balance: 404, memo: 'refund of render order 1', refundOf: 0 });
-  orders.queue.next();
-  orders.queue.complete('order-3');
-  assert.deepEqual([orders.get(3).refunded, balanceOf(w1)], [0, 404]);
+  failNext(orders, 1); // order 3, later on w1 with a different price, fails finally too
+  assert.deepEqual(history(w1).slice(-2), [
+    { type: 'refund', amount: 50, balance: 404, memo: 'refund of render order 1', refundOf: 0 },
+    { type: 'refund', amount: 100, balance: 504, memo: 'refund of render order 3', refundOf: 1 },
+  ]);
+  assert.deepEqual([1, 3].map((n) => [orders.get(n).state, orders.get(n).refunded]), [['failed', 50], ['failed', 100]]);
 });
 
 test('a worker pool time-out that fails the job for the last time refunds it', () => {
@@ -80,25 +85,25 @@ test('a worker pool time-out that fails the job for the last time refunds it', (
   assert.deepEqual([orders.get(1).refunded, balanceOf(wallet)], [50, 50]);
 });
 
-test('a caller log that throws, or calls orders and the wallet, neither stops nor doubles the refund', () => {
-  for (const behaviour of ['throws', 'calls back']) {
+test('a caller log that throws, calls orders and the wallet, or fills the wallet neither stops nor doubles the refund', () => {
+  const run = (onFailed) => {
     const wallet = createWallet(100);
-    let orders;
-    const log = {
-      record(entry) {
-        if (behaviour === 'throws') throw new Error('log down');
-        if (entry.kind === 'failed') {
-          orders.get(1);
-          assert.throws(() => refund(wallet, orders.get(1).ledgerIndex), { name: 'RefundError' });
-          orders.place({ wallet, ...short });
-        }
-      },
-    };
-    orders = createRenderOrders({ maxAttempts: 1, log });
+    const orders = createRenderOrders({ maxAttempts: 1, log: { record: (e) => e.kind === 'failed' && onFailed(orders, wallet) } });
     orders.place({ wallet, ...short });
     failNext(orders, 1);
-    assert.deepEqual([orders.get(1).refunded, history(wallet).filter((e) => e.type === 'refund').length], [50, 1], behaviour);
-  }
+    return { orders, wallet, refunds: history(wallet).filter((e) => e.type === 'refund').length };
+  };
+  const thrown = run(() => { throw new Error('log down'); });
+  assert.deepEqual([thrown.orders.get(1).refunded, thrown.refunds], [50, 1]);
+  const seen = {};
+  const back = run((orders, wallet) => {
+    Object.assign(seen, { state: orders.get(1).state, refunded: orders.get(1).refunded });
+    try { refund(wallet, orders.get(1).ledgerIndex); } catch (e) { seen.code = e.code; }
+    seen.nested = orders.place({ wallet, ...short }).number;
+  });
+  assert.deepEqual([seen, back.orders.get(1).refunded, back.refunds], [{ state: 'failed', refunded: 50, code: 'ALREADY_REFUNDED', nested: 2 }, 50, 1]);
+  const full = run((orders, wallet) => charge(wallet, Number.MAX_SAFE_INTEGER - balanceOf(wallet)));
+  assert.deepEqual([full.orders.get(1).refunded, balanceOf(full.wallet)], [50, Number.MAX_SAFE_INTEGER]);
 });
 
 test('a refund that cannot be made shows refunded 0 until made by hand; a refund made by hand is not paid twice', () => {
@@ -109,6 +114,7 @@ test('a refund that cannot be made shows refunded 0 until made by hand; a refund
   const byHand = createWallet(100);
   const order = orders.place({ wallet: byHand, ...short });
   refund(byHand, order.ledgerIndex, 'by hand');
+  assert.deepEqual([orders.get(2).state, orders.get(2).refunded], ['waiting', 50]);
   failNext(orders, 2);
   assert.deepEqual([orders.get(1).state, orders.get(1).refunded, balanceOf(full)], ['failed', 0, Number.MAX_SAFE_INTEGER - 10]);
   assert.deepEqual([orders.get(2).refunded, balanceOf(byHand)], [50, 100]);
