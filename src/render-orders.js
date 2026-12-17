@@ -4,7 +4,7 @@
 import { renderPrice } from './pricing.js';
 import { createRenderQueue } from './render-queue.js';
 import { assertObject, assertOptionalJobLog, assertPositiveInteger } from './validate.js';
-import { refund, RefundError, spend } from './wallet.js';
+import { refund, spend } from './wallet.js';
 
 /**
  * @typedef {{ number: number, jobId: string, price: number,
@@ -27,10 +27,12 @@ const STATE_AFTER = { added: 'waiting', started: 'running', completed: 'done', r
 /**
  * Creates an order desk with a render queue of its own. The queue reports to
  * a log of the desk, which follows each order's state and, when a job finally
- * fails, refunds the order's spend once. If that refund cannot be made (the
- * balance would exceed Number.MAX_SAFE_INTEGER), the order stays `failed`
- * with `refunded` 0 so it can be refunded by hand with `ledgerIndex`; a spend
- * already refunded by hand is not paid again and shows `refunded` = price.
+ * fails, refunds the order's spend with refund(); refund() itself refuses a
+ * second refund of the same spend. A spend already refunded by hand is not
+ * paid a second time. A refund that could not be made (the balance would
+ * exceed Number.MAX_SAFE_INTEGER) can be made by hand at `ledgerIndex`.
+ * `refunded` is read from the wallet's ledger, so it shows the price in both
+ * cases, whenever the refund was made.
  * @param {{ maxAttempts?: number, log?: { record: Function } }} [options]
  *   `maxAttempts` as in createRenderQueue(); `log` gets every entry after the
  *   desk has handled it, and anything it throws is ignored
@@ -48,27 +50,18 @@ export function createRenderOrders(options = {}) {
   const orders = new Map();
   const byJob = new Map();
 
-  /**
-   * Refunds a finally failed order once; never throws.
-   * @param {object} order
-   */
-  function settle(order) {
-    if (order.settled) return;
-    order.settled = true;
-    try {
-      refund(order.wallet, order.ledgerIndex, `refund of render order ${order.number}`);
-      order.refunded = order.price;
-    } catch (error) {
-      if (error instanceof RefundError && error.code === 'ALREADY_REFUNDED') order.refunded = order.price;
-    }
-  }
-
   const desk = {
     record(entry) {
       const order = byJob.get(entry.id);
       if (order !== undefined) {
         order.state = STATE_AFTER[entry.kind];
-        if (entry.kind === 'failed') settle(order);
+        if (entry.kind === 'failed') {
+          try {
+            refund(order.wallet, order.ledgerIndex, `refund of render order ${order.number}`);
+          } catch {
+            // already refunded by hand, or the balance would overflow: see `refunded`
+          }
+        }
       }
       try {
         log?.record(entry);
@@ -80,12 +73,15 @@ export function createRenderOrders(options = {}) {
   const queue = createRenderQueue({ maxAttempts, log: desk });
 
   /**
-   * Returns a copy of an order for callers.
+   * Returns a copy of an order for callers, with `refunded` read from the
+   * wallet: the amount of the refund entry of the order's spend, else 0.
    * @param {object} order
    * @returns {Order}
    */
-  const toOrder = ({ number, jobId, price, state, refunded, ledgerIndex }) =>
-    ({ number, jobId, price, state, refunded, ledgerIndex });
+  function toOrder({ number, jobId, price, state, ledgerIndex, wallet }) {
+    const entry = wallet.ledger.find((e) => e.type === 'refund' && e.refundOf === ledgerIndex);
+    return { number, jobId, price, state, refunded: entry?.amount ?? 0, ledgerIndex };
+  }
 
   /**
    * Places an order: renderPrice(), then spend() from `wallet`, then the job
@@ -102,8 +98,7 @@ export function createRenderOrders(options = {}) {
     const number = orders.size + 1;
     spend(wallet, price, `render order ${number}`);
     const order = {
-      number, jobId: `order-${number}`, price, state: 'waiting', refunded: 0,
-      ledgerIndex: wallet.ledger.length - 1, wallet, settled: false,
+      number, jobId: `order-${number}`, price, state: 'waiting', ledgerIndex: wallet.ledger.length - 1, wallet,
     };
     orders.set(number, order);
     byJob.set(order.jobId, order);

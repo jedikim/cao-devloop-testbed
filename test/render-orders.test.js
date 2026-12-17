@@ -101,7 +101,7 @@ test('a caller log that throws, or calls orders and the wallet, neither stops no
   }
 });
 
-test('a refund that cannot be made shows failed with refunded 0; a refund made by hand is not paid twice', () => {
+test('a refund that cannot be made shows refunded 0 until made by hand; a refund made by hand is not paid twice', () => {
   const orders = createRenderOrders({ maxAttempts: 1 });
   const full = createWallet(100, { spendLimit: Number.MAX_SAFE_INTEGER });
   orders.place({ wallet: full, ...short });
@@ -112,6 +112,23 @@ test('a refund that cannot be made shows failed with refunded 0; a refund made b
   failNext(orders, 2);
   assert.deepEqual([orders.get(1).state, orders.get(1).refunded, balanceOf(full)], ['failed', 0, Number.MAX_SAFE_INTEGER - 10]);
   assert.deepEqual([orders.get(2).refunded, balanceOf(byHand)], [50, 100]);
+  spend(full, 100); // make room, then refund by hand after the final failure
+  refund(full, orders.get(1).ledgerIndex, 'by hand');
+  assert.deepEqual([orders.get(1).state, orders.get(1).refunded], ['failed', 50]);
+});
+
+test('a job log passed as log gets every entry, in order', () => {
+  const log = createJobLog();
+  const orders = createRenderOrders({ maxAttempts: 2, log });
+  const wallet = createWallet(200);
+  orders.place({ wallet, ...short });
+  failNext(orders, 2); // a retry, then the final failure
+  orders.place({ wallet, ...short });
+  orders.queue.complete(orders.queue.next().id);
+  assert.deepEqual(log.entries().map(({ kind, id, attempts }) => `${kind} ${id} ${attempts}`), [
+    'added order-1 0', 'started order-1 1', 'retried order-1 1', 'started order-1 2', 'failed order-1 2',
+    'added order-2 0', 'started order-2 1', 'completed order-2 1',
+  ]);
 });
 
 test('orders are copies; the queue has no add; unknown and invalid numbers and options are rejected', () => {
