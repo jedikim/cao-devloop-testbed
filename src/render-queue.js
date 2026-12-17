@@ -1,6 +1,7 @@
 // A render queue for video production jobs: jobs wait, run, and end done or failed.
 
 import { formatCsv } from './csv.js';
+import { assertNonEmptyString, assertObject, assertPositiveInteger } from './validate.js';
 
 /**
  * @typedef {'waiting' | 'running' | 'done' | 'failed'} JobState
@@ -62,38 +63,6 @@ export class JobNotRunningError extends Error {
 }
 
 /**
- * Throws a TypeError unless `id` is a non-empty string.
- * @param {unknown} id
- */
-function assertId(id) {
-  if (typeof id !== 'string' || id === '') {
-    throw new TypeError('id must be a non-empty string');
-  }
-}
-
-/**
- * Throws a RangeError unless `value` is a positive safe integer.
- * @param {unknown} value
- * @param {string} name
- */
-function assertPositiveInteger(value, name) {
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new RangeError(`${name} must be a positive safe integer`);
-  }
-}
-
-/**
- * Throws a TypeError unless `value` is a non-null object.
- * @param {unknown} value
- * @param {string} name
- */
-function assertObject(value, name) {
-  if (value === null || typeof value !== 'object') {
-    throw new TypeError(`${name} must be an object`);
-  }
-}
-
-/**
  * Returns a copy of an internal job record that callers may keep or change.
  * @param {{ id: string, priority: number, state: JobState, attempts: number }} record
  * @returns {Job}
@@ -107,16 +76,41 @@ const QUEUE_CSV_HEADER = ['id', 'priority', 'state', 'attempts'];
 
 /**
  * Creates an empty render queue.
- * @param {{ maxAttempts?: number }} [options] `maxAttempts`: the total number of
- *   times a job may be started (a positive safe integer, default 3)
+ * @param {{ maxAttempts?: number, log?: { record: Function } }} [options]
+ *   `maxAttempts`: the total number of times a job may be started (a positive
+ *   safe integer, default 3); `log`: a job log from createJobLog() that gets
+ *   one entry per successful add, next, complete and fail, recorded after the
+ *   queue has changed (omit it to record nothing). An error thrown by the
+ *   log's `record` is caught and ignored: the entry may be missing, the queue
+ *   call still succeeds
  * @returns {RenderQueue} a frozen object; every job it returns is a copy
- * @throws {TypeError} if `options` is given but is not an object
+ * @throws {TypeError} if `options` is given but is not an object, or `log` is
+ *   given but has no `record` function
  * @throws {RangeError} if `maxAttempts` is not a positive safe integer
  */
 export function createRenderQueue(options = {}) {
   assertObject(options, 'options');
-  const { maxAttempts = 3 } = options;
+  const { maxAttempts = 3, log } = options;
   assertPositiveInteger(maxAttempts, 'maxAttempts');
+  if (log !== undefined && (log === null || typeof log.record !== 'function')) {
+    throw new TypeError('log must be a job log');
+  }
+
+  /**
+   * Adds an entry for `record` to the log, if there is one. A broken log
+   * must not break a queue call that has already changed the queue, so an
+   * error from its `record` is ignored.
+   * @param {string} kind
+   * @param {{ id: string, attempts: number }} record
+   */
+  function note(kind, record) {
+    if (log === undefined) return;
+    try {
+      log.record({ kind, id: record.id, attempts: record.attempts });
+    } catch {
+      // the entry is lost; the queue has changed and the call succeeds
+    }
+  }
 
   /** Every job the queue knows, in any state, by id; Map order is the order jobs were first added. */
   const jobs = new Map();
@@ -135,7 +129,7 @@ export function createRenderQueue(options = {}) {
   function add(job) {
     assertObject(job, 'job');
     const { id, priority = 0 } = job;
-    assertId(id);
+    assertNonEmptyString(id, 'id');
     if (!Number.isSafeInteger(priority)) {
       throw new RangeError('priority must be a safe integer');
     }
@@ -144,6 +138,7 @@ export function createRenderQueue(options = {}) {
     }
     const record = { id, priority, state: 'waiting', attempts: 0, entry: entries++ };
     jobs.set(id, record);
+    note('added', record);
     return toJob(record);
   }
 
@@ -164,6 +159,7 @@ export function createRenderQueue(options = {}) {
     if (best === null) return null;
     best.state = 'running';
     best.attempts += 1;
+    note('started', best);
     return toJob(best);
   }
 
@@ -175,7 +171,7 @@ export function createRenderQueue(options = {}) {
    * @throws {JobNotRunningError} if the job is not running
    */
   function runningRecord(id) {
-    assertId(id);
+    assertNonEmptyString(id, 'id');
     const record = jobs.get(id);
     if (record === undefined) throw new UnknownJobError(id);
     if (record.state !== 'running') throw new JobNotRunningError(id, record.state);
@@ -193,6 +189,7 @@ export function createRenderQueue(options = {}) {
   function complete(id) {
     const record = runningRecord(id);
     record.state = 'done';
+    note('completed', record);
     return toJob(record);
   }
 
@@ -211,8 +208,10 @@ export function createRenderQueue(options = {}) {
     if (record.attempts < maxAttempts) {
       record.state = 'waiting';
       record.entry = entries++;
+      note('retried', record);
     } else {
       record.state = 'failed';
+      note('failed', record);
     }
     return toJob(record);
   }

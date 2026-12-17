@@ -1,6 +1,9 @@
 // A tiny points wallet. Agents extend this module one Jira task at a time.
 
 import { formatCsv } from './csv.js';
+import {
+  assertNonNegativeInteger, assertObject, assertOptional, assertPositiveInteger,
+} from './validate.js';
 
 /**
  * Throws a RangeError unless `value` is a non-negative safe integer.
@@ -8,9 +11,7 @@ import { formatCsv } from './csv.js';
  * @param {string} name
  */
 export function assertPoints(value, name) {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new RangeError(`${name} must be a non-negative safe integer`);
-  }
+  assertNonNegativeInteger(value, name);
 }
 
 /**
@@ -42,9 +43,7 @@ export const DEFAULT_SPEND_LIMIT = 10000;
  */
 export function createWallet(initial = 0, options = {}) {
   assertPoints(initial, 'initial');
-  if (options === null || typeof options !== 'object') {
-    throw new TypeError('options must be an object or omitted');
-  }
+  assertObject(options, 'options', true);
   const { spendLimit = DEFAULT_SPEND_LIMIT } = options;
   assertPoints(spendLimit, 'spendLimit');
   return { balance: initial, ledger: [], spendLimit };
@@ -83,26 +82,6 @@ export class InsufficientPointsError extends Error {
 }
 
 /**
- * Throws a RangeError unless `amount` is a positive safe integer.
- * @param {unknown} amount
- */
-function assertPositiveAmount(amount) {
-  if (!Number.isSafeInteger(amount) || amount <= 0) {
-    throw new RangeError('amount must be a positive safe integer');
-  }
-}
-
-/**
- * Throws a TypeError unless `memo` is a string or undefined.
- * @param {unknown} memo
- */
-function assertMemo(memo) {
-  if (memo !== undefined && typeof memo !== 'string') {
-    throw new TypeError('memo must be a string or omitted');
-  }
-}
-
-/**
  * Adds `amount` points to the wallet and records a ledger entry (oldest first).
  * Invalid amounts, invalid memos and balance overflow leave the wallet unchanged.
  * @param {Wallet} wallet
@@ -114,8 +93,8 @@ function assertMemo(memo) {
  * @throws {TypeError} if `memo` is neither a string nor undefined
  */
 export function charge(wallet, amount, memo) {
-  assertPositiveAmount(amount);
-  assertMemo(memo);
+  assertPositiveInteger(amount, 'amount');
+  assertOptional(memo, 'string', 'memo');
   const balance = wallet.balance + amount;
   if (!Number.isSafeInteger(balance)) {
     throw new RangeError('balance would exceed Number.MAX_SAFE_INTEGER');
@@ -149,8 +128,8 @@ export function balanceOf(wallet) {
  * @throws {InsufficientPointsError} if `amount` exceeds the balance
  */
 export function spend(wallet, amount, memo) {
-  assertPositiveAmount(amount);
-  assertMemo(memo);
+  assertPositiveInteger(amount, 'amount');
+  assertOptional(memo, 'string', 'memo');
   if (amount > wallet.spendLimit) {
     throw new SpendLimitError(wallet.spendLimit, amount);
   }
@@ -217,7 +196,7 @@ function assertLedgerIndex(wallet, index) {
  */
 export function refund(wallet, index, memo) {
   assertLedgerIndex(wallet, index);
-  assertMemo(memo);
+  assertOptional(memo, 'string', 'memo');
   const position = index + 0; // normalise -0 to 0
   const entry = wallet.ledger[position];
   if (entry.type !== 'spend') {
