@@ -1,12 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const SRC = join(ROOT, 'src');
-const README = readFileSync(join(ROOT, 'README.md'), 'utf8').replace(/\r\n/g, '\n');
+const README = readFileSync(join(ROOT, 'README.md'), 'utf8');
+const TABLE_HEADER = ['Error', 'Thrown by', 'When'];
 
 /**
  * Returns every .js file under `dir`, recursively.
@@ -23,16 +23,16 @@ function jsFiles(dir) {
 
 /**
  * Imports every .js file under src/ and returns each exported subclass of
- * Error as { name, file }.
+ * Error as { name, file }, `file` being the path from the repository root.
  * @returns {Promise<Array<{ name: string, file: string }>>}
  */
 async function exportedErrorClasses() {
   const found = [];
-  for (const file of jsFiles(SRC)) {
-    const module = await import(pathToFileURL(file).href);
+  for (const path of jsFiles(join(ROOT, 'src'))) {
+    const module = await import(pathToFileURL(path).href);
     for (const [name, value] of Object.entries(module)) {
       if (typeof value === 'function' && value.prototype instanceof Error) {
-        found.push({ name, file: relative(ROOT, file) });
+        found.push({ name, file: relative(ROOT, path).split(sep).join('/') });
       }
     }
   }
@@ -40,42 +40,159 @@ async function exportedErrorClasses() {
 }
 
 /**
- * Returns the error names in the first column of the README's error table:
- * the table under "## Errors" whose header starts with "| Error |".
+ * Returns the lines of `markdown` with fenced code blocks (``` or ~~~) left out.
+ * @param {string} markdown
  * @returns {string[]}
  */
-function errorTableNames() {
-  const section = README.split(/^## Errors$/m)[1];
-  assert.ok(section !== undefined, 'README.md has no "## Errors" section');
-  const body = section.split(/^## /m)[0];
-  const lines = body.split('\n');
-  const start = lines.findIndex((line) => /^\| *Error *\|/.test(line));
-  assert.ok(start !== -1, 'the "## Errors" section has no table with an "Error" column');
-  const rows = [];
-  for (const line of lines.slice(start + 2)) {
-    if (!line.startsWith('|')) break;
-    const firstCell = line.split('|')[1].replaceAll('`', '').trim();
-    rows.push(firstCell.match(/^\w+/)?.[0] ?? '');
+function linesOutsideFences(markdown) {
+  const kept = [];
+  let fence = null;
+  for (const line of markdown.replace(/\r\n?/g, '\n').split('\n')) {
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})/)?.[1];
+    if (fence === null && marker) {
+      fence = marker;
+    } else if (fence !== null) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length && line.trim() === marker) fence = null;
+    } else {
+      kept.push(line);
+    }
   }
-  assert.ok(rows.length > 0, 'the error table has no rows');
-  return rows;
+  return kept;
 }
+
+/**
+ * Splits a Markdown table line into trimmed cells.
+ * @param {string} line
+ * @returns {string[]}
+ */
+function cells(line) {
+  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
+}
+
+/**
+ * Parses the error table of a README: the table under "## Errors", outside
+ * fenced code, with the header `| Error | Thrown by | When |` followed by a
+ * valid delimiter row. Returns null when there is no such table.
+ * @param {string} markdown the README text
+ * @returns {Array<{ error: string, thrownBy: string, when: string }> | null}
+ */
+function parseErrorTable(markdown) {
+  const lines = linesOutsideFences(markdown);
+  const heading = lines.findIndex((line) => /^## Errors\s*$/.test(line));
+  if (heading === -1) return null;
+  const end = lines.findIndex((line, i) => i > heading && /^#{1,2} /.test(line));
+  const section = lines.slice(heading + 1, end === -1 ? undefined : end);
+  for (let i = 0; i + 1 < section.length; i += 1) {
+    if (!section[i].trim().startsWith('|')) continue;
+    if (cells(section[i]).join('|') !== TABLE_HEADER.join('|')) continue;
+    const delimiter = cells(section[i + 1]);
+    if (delimiter.length !== TABLE_HEADER.length || !delimiter.every((cell) => /^:?-+:?$/.test(cell))) continue;
+    const rows = [];
+    for (const line of section.slice(i + 2)) {
+      if (!line.trim().startsWith('|')) break;
+      const [error = '', thrownBy = '', when = ''] = cells(line);
+      rows.push({ error: error.replaceAll('`', '').trim(), thrownBy, when });
+    }
+    return rows;
+  }
+  return null;
+}
+
+/**
+ * Returns the classes that have no row of their own: a row whose whole first
+ * cell is the class name and whose "Thrown by" cell names the class's module
+ * in backticks. Each row serves at most one class.
+ * @param {Array<{ error: string, thrownBy: string }>} rows
+ * @param {Array<{ name: string, file: string }>} classes
+ * @returns {string[]} `name (file)` for each class without a row
+ */
+function classesWithoutRow(rows, classes) {
+  const used = new Set();
+  const missing = [];
+  for (const { name, file } of classes) {
+    const row = rows.find((r) => !used.has(r) && r.error === name && r.thrownBy.includes(`\`${file}\``));
+    if (row) used.add(row);
+    else missing.push(`${name} (${file})`);
+  }
+  return missing;
+}
+
+test('the README has an error table', () => {
+  const rows = parseErrorTable(README);
+  assert.ok(rows, 'README.md has no rendered "Error | Thrown by | When" table under "## Errors"');
+  assert.ok(rows.length > 0, 'the error table has no rows');
+});
 
 test('every exported error class in src/ has its own row in the README error table', async () => {
   const classes = await exportedErrorClasses();
   assert.ok(classes.length > 0, 'no exported Error subclasses found under src/');
-  const names = new Set(errorTableNames());
-  const missing = classes.filter(({ name }) => !names.has(name)).map(({ name, file }) => `${name} (${file})`);
+  const rows = parseErrorTable(README) ?? [];
+  assert.ok(rows.length > 0, 'no error table rows');
+  const missing = classesWithoutRow(rows, classes);
   assert.deepEqual(missing, [], `missing from the README error table: ${missing.join(', ')}`);
 });
 
 test('the README error table also lists the built-in TypeError and RangeError', () => {
-  const names = new Set(errorTableNames());
-  for (const name of ['TypeError', 'RangeError']) assert.ok(names.has(name), name);
+  const rows = parseErrorTable(README) ?? [];
+  for (const name of ['TypeError', 'RangeError']) {
+    assert.ok(rows.some((row) => row.error === name), name);
+  }
 });
 
 test('the README error table describes both RefundError codes', () => {
-  const row = README.split('\n').find((line) => line.startsWith('| `RefundError`'));
+  const row = (parseErrorTable(README) ?? []).find((r) => r.error === 'RefundError');
   assert.ok(row, 'no RefundError row');
-  for (const code of ['NOT_A_SPEND', 'ALREADY_REFUNDED']) assert.ok(row.includes(code), code);
+  for (const code of ['NOT_A_SPEND', 'ALREADY_REFUNDED']) assert.ok(row.when.includes(code), code);
+});
+
+// Regression cases for the checks themselves, on small README texts.
+
+const CLASSES = [{ name: 'UnknownJobError', file: 'src/render-queue.js' }];
+
+/** Builds a README text whose "## Errors" section holds `table`. */
+const readme = (table) => `# x\n\n## Errors\n\nIntro.\n\n${table}\n\n## Checks\n`;
+
+const VALID = [
+  '| Error | Thrown by | When |',
+  '|---|:--|--:|',
+  '| `UnknownJobError` | `fail()` (`src/render-queue.js`) | no such job |',
+].join('\n');
+
+test('check: a valid table is parsed and the class is found', () => {
+  const rows = parseErrorTable(readme(VALID));
+  assert.equal(rows.length, 1);
+  assert.deepEqual(classesWithoutRow(rows, CLASSES), []);
+  assert.equal(parseErrorTable(readme(VALID).replaceAll('\n', '\r\n')).length, 1);
+});
+
+test('check: a table without a delimiter row is not a table', () => {
+  const lines = VALID.split('\n');
+  assert.equal(parseErrorTable(readme([lines[0], lines[2]].join('\n'))), null);
+  assert.equal(parseErrorTable(readme([lines[0], '| x | y | z |', lines[2]].join('\n'))), null);
+  assert.equal(parseErrorTable(readme([lines[0], '|---|---|', lines[2]].join('\n'))), null);
+});
+
+test('check: a table inside fenced code is not a table', () => {
+  assert.equal(parseErrorTable(readme(`\`\`\`md\n${VALID}\n\`\`\``)), null);
+  assert.equal(parseErrorTable(readme(`~~~\n${VALID}\n~~~`)), null);
+  assert.equal(parseErrorTable(`# x\n\n\`\`\`\n## Errors\n\n${VALID}\n\`\`\`\n`), null);
+});
+
+test('check: the whole first cell must be the class name', () => {
+  for (const cell of ['`UnknownJobError$V2`', '`UnknownJobErrorV2`', '`UnknownJobError` (old)', 'Unknown']) {
+    const rows = parseErrorTable(readme(VALID.replace('`UnknownJobError`', cell)));
+    assert.deepEqual(classesWithoutRow(rows, CLASSES), ['UnknownJobError (src/render-queue.js)'], cell);
+  }
+});
+
+test('check: two classes of the same name in different files need a row each', () => {
+  const classes = [...CLASSES, { name: 'UnknownJobError', file: 'src/jobs/legacy.js' }];
+  assert.deepEqual(
+    classesWithoutRow(parseErrorTable(readme(VALID)), classes),
+    ['UnknownJobError (src/jobs/legacy.js)'],
+  );
+  const both = `${VALID}\n| \`UnknownJobError\` | \`load()\` (\`src/jobs/legacy.js\`) | no such job |`;
+  assert.deepEqual(classesWithoutRow(parseErrorTable(readme(both)), classes), []);
+  const shared = VALID.replace('(`src/render-queue.js`)', '(`src/render-queue.js`, `src/jobs/legacy.js`)');
+  assert.equal(classesWithoutRow(parseErrorTable(readme(shared)), classes).length, 1);
 });

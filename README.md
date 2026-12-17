@@ -56,9 +56,12 @@ console.log(JSON.stringify(queue.toCsv())); // → "id,priority,state,attempts\r
 
 ## Errors
 
-Every error is thrown before anything changes: the wallet or queue is left as it was. The classes
-are exported from the module named in the "Thrown by" column. Functions that take a wallet expect
-one made by `createWallet()`.
+Every error is thrown before anything changes: the wallet or queue is left as it was. `TypeError`
+and `RangeError` are JavaScript's built-in errors; only the custom error classes are exported, each
+from the module named in its "Thrown by" cell. An optional value that is omitted or `undefined`
+uses its default (`initial` 0, `spendLimit` `DEFAULT_SPEND_LIMIT`, `maxAttempts` 3, `priority` 0)
+or, for `options` and `memo`, counts as omitted. Functions that take a wallet expect one made by
+`createWallet()`.
 
 | Error | Thrown by | When |
 |---|---|---|
