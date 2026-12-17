@@ -73,15 +73,23 @@ test('the entry is recorded after the queue has changed', () => {
       seen.push([entry.kind, queue.stats(), queue.toCsv().split('\r\n')[1]]);
     },
   };
-  queue = createRenderQueue({ log: spy, maxAttempts: 1 });
+  queue = createRenderQueue({ log: spy, maxAttempts: 2 });
   queue.add({ id: 'a' });
   queue.next();
   queue.fail('a');
-  assert.deepEqual(seen, [
+  queue.next();
+  queue.fail('a');
+  queue.add({ id: 'b' });
+  queue.next();
+  queue.complete('b');
+  assert.deepEqual(seen.slice(0, 5), [
     ['added', { waiting: 1, running: 0, done: 0, failed: 0 }, 'a,0,waiting,0'],
     ['started', { waiting: 0, running: 1, done: 0, failed: 0 }, 'a,0,running,1'],
-    ['failed', { waiting: 0, running: 0, done: 0, failed: 1 }, 'a,0,failed,1'],
+    ['retried', { waiting: 1, running: 0, done: 0, failed: 0 }, 'a,0,waiting,1'],
+    ['started', { waiting: 0, running: 1, done: 0, failed: 0 }, 'a,0,running,2'],
+    ['failed', { waiting: 0, running: 0, done: 0, failed: 1 }, 'a,0,failed,2'],
   ]);
+  assert.deepEqual(seen.at(-1), ['completed', { waiting: 0, running: 0, done: 1, failed: 1 }, 'a,0,failed,2']);
 });
 
 test('without a log the queue records nothing and behaves as before', () => {
