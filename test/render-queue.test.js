@@ -411,6 +411,13 @@ test('toCsv keeps the order jobs first entered, across mixed priorities and retr
   start(queue, 'a');
   queue.fail('a'); // waits again, behind b in run order
   queue.complete('high');
+  assert.equal(queue.toCsv(), [
+    QUEUE_CSV_HEADER,
+    'low,-1,waiting,0',
+    'a,1,waiting,1',
+    'high,9,done,1',
+    'b,1,waiting,0',
+  ].join('\r\n'));
   assert.deepEqual(drain(queue), ['b', 'a', 'low']);
   assert.equal(queue.toCsv(), [
     QUEUE_CSV_HEADER,
