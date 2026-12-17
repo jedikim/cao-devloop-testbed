@@ -1,6 +1,7 @@
 // Render orders: a customer pays the price from a wallet, the job goes into a
 // render queue, and the points come back when the job finally fails.
 
+import { formatCsv } from './csv.js';
 import { renderPrice } from './pricing.js';
 import { createRenderQueue } from './render-queue.js';
 import { assertObject, assertOptionalJobLog, assertPositiveInteger } from './validate.js';
@@ -21,6 +22,9 @@ export class UnknownOrderError extends Error {
   }
 }
 
+/** Columns written by toCsv(). */
+const ORDERS_CSV_HEADER = ['number', 'price', 'state', 'refunded'];
+
 /** Order state after each kind of job log entry. */
 const STATE_AFTER = { added: 'waiting', started: 'running', completed: 'done', retried: 'waiting', failed: 'failed' };
 
@@ -37,7 +41,8 @@ const STATE_AFTER = { added: 'waiting', started: 'running', completed: 'done', r
  * @param {{ maxAttempts?: number, log?: { record: Function } }} [options]
  *   `maxAttempts` as in createRenderQueue(); `log` gets every entry after the
  *   desk has handled it, and anything it throws is ignored
- * @returns {{ place: Function, get: Function, queue: object }} a frozen object.
+ * @returns {{ place: Function, get: Function, toCsv: Function, queue: object }} a frozen object.
+ *   `toCsv()` exports the orders; `queue.toCsv()` stays the queue's export of its jobs.
  *   `queue` has the queue's next, complete, fail, stats and toCsv, but no add.
  * @throws {TypeError} if `options` is given but is not an object, or `log` is
  *   given but is not a job log
@@ -120,6 +125,17 @@ export function createRenderOrders(options = {}) {
     return toOrder(order);
   }
 
-  const { next, complete, fail, stats, toCsv } = queue;
-  return Object.freeze({ place, get, queue: Object.freeze({ next, complete, fail, stats, toCsv }) });
+  /**
+   * Exports the orders as RFC 4180 CSV: the header `number,price,state,refunded`,
+   * then one row per order in the order they were placed, with the values
+   * get() shows now; CRLF between rows, none at the end. Reads only.
+   * @returns {string}
+   */
+  function toCsv() {
+    const rows = [...orders.values()].map(toOrder).map(({ number, price, state, refunded }) => [number, price, state, refunded]);
+    return formatCsv(ORDERS_CSV_HEADER, rows);
+  }
+
+  const { next, complete, fail, stats } = queue;
+  return Object.freeze({ place, get, toCsv, queue: Object.freeze({ next, complete, fail, stats, toCsv: queue.toCsv }) });
 }

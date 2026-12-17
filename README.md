@@ -21,7 +21,7 @@ What to look at:
 The project itself has six small dependency-free features: a points wallet (`src/wallet.js`), a
 render queue for video production jobs (`src/render-queue.js`), a job log for that queue
 (`src/job-log.js`), a worker pool on top of it (`src/worker-pool.js`), render job prices
-(`src/pricing.js`), and render orders that tie them together (`src/render-orders.js`). The wallet and the queue export CSV
+(`src/pricing.js`), and render orders that tie them together (`src/render-orders.js`). The wallet, the queue and the orders export CSV
 through a shared helper (`src/csv.js`), and all of them share their argument checks
 (`src/validate.js`). `renderPrice({ seconds, resolution, rush })`
 charges 2, 3 or 6 points per second for 720p, 1080p or 4k, 1.5 times (rounded up) for a rush job,
@@ -78,7 +78,8 @@ time-outs first. To handle them without other calls, run `pool.expire()` regular
 A customer orders a render through `const orders = createRenderOrders({ maxAttempts, log })`:
 `orders.place({ wallet, seconds, resolution, rush })` spends the price from the wallet and queues the
 job (rush first), and `orders.get(number)` returns `{ number, jobId, price, state, refunded,
-ledgerIndex }`. Workers run the jobs through `orders.queue`, which has no `add`. When a job finally
+ledgerIndex }`. `orders.toCsv()` lists the orders (`number,price,state,refunded`, oldest first), while
+`orders.queue.toCsv()` lists the queue's jobs. Workers run the jobs through `orders.queue`, which has no `add`. When a job finally
 fails, the price is refunded to the wallet that paid, once: a spend already refunded by hand is not
 paid a second time. If the refund cannot be made (the balance would pass `Number.MAX_SAFE_INTEGER`),
 the order stays `failed` with `refunded` 0 until the wallet has room and somebody refunds it by hand

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRenderOrders, UnknownOrderError } from '../src/render-orders.js';
 import { createJobLog } from '../src/job-log.js';
 import { createWorkerPool } from '../src/worker-pool.js';
-import { charge, createWallet, history, refund, spend, balanceOf } from '../src/wallet.js';
+import { charge, createWallet, findRefund, history, refund, spend, balanceOf } from '../src/wallet.js';
 import { rejectsAll } from './rejects.js';
 
 const short = { seconds: 10, resolution: '720p' }; // price 50
@@ -152,4 +152,45 @@ test('orders are copies; the queue has no add; unknown and invalid numbers and o
     [(log) => createRenderOrders({ log }), [null, {}], 'TypeError', 'log must be a job log'],
     [(maxAttempts) => createRenderOrders({ maxAttempts }), [0], 'RangeError', 'maxAttempts must be a positive safe integer'],
   ]);
+});
+
+test('orders.toCsv lists every order as get() shows it, oldest first, and changes nothing', () => {
+  const MAX = Number.MAX_SAFE_INTEGER;
+  const log = createJobLog();
+  const orders = createRenderOrders({ maxAttempts: 1, log });
+  assert.equal(orders.toCsv(), 'number,price,state,refunded');
+  const wallet = createWallet(400);
+  const full = createWallet(100, { spendLimit: MAX });
+  orders.place({ wallet, ...short }); // 1: done
+  orders.place({ wallet: full, ...short }); // 2: failed, refund cannot be made
+  charge(full, MAX - 60);
+  orders.place({ wallet, ...short }); // 3: failed, refunded
+  assert.throws(() => orders.place({ wallet, seconds: 1000, resolution: '4k' }), { name: 'InsufficientPointsError' });
+  orders.place({ wallet, seconds: 30, resolution: '720p', rush: true }); // 4: running
+  orders.place({ wallet, seconds: 50, resolution: '720p' }); // 5: waiting
+  orders.queue.next(); // 4
+  for (const report of ['complete', 'fail', 'fail']) orders.queue[report](orders.queue.next().id);
+  const lines = ['number,price,state,refunded', '1,50,done,0', '2,50,failed,0', '3,50,failed,50', '4,90,running,0', '5,100,waiting,0'];
+  assert.equal(orders.toCsv(), lines.join('\r\n'));
+  spend(full, 100); // make room, then refund by hand
+  refund(full, orders.get(2).ledgerIndex);
+  refund(wallet, orders.get(5).ledgerIndex);
+  const state = () => JSON.stringify([wallet, full, log.entries(), orders.queue.toCsv(), [1, 2, 3, 4, 5].map(orders.get)]);
+  const before = state();
+  const csv = orders.toCsv();
+  assert.equal(csv, [...lines.slice(0, 2), '2,50,failed,50', ...lines.slice(3, 5), '5,100,waiting,100'].join('\r\n'));
+  assert.deepEqual(csv.split('\r\n').slice(1), [1, 2, 3, 4, 5].map(orders.get).map((o) => [o.number, o.price, o.state, o.refunded].join(',')));
+  assert.equal(state(), before);
+  assert.equal(orders.queue.toCsv().split('\r\n')[0], 'id,priority,state,attempts');
+});
+
+test('findRefund returns a copy of the refund entry of a spend, or undefined', () => {
+  const wallet = createWallet(100);
+  spend(wallet, 30);
+  assert.equal(findRefund(wallet, 0), undefined);
+  refund(wallet, 0, 'back');
+  const found = findRefund(wallet, 0);
+  assert.deepEqual(found, { type: 'refund', amount: 30, balance: 100, memo: 'back', refundOf: 0 });
+  found.amount = 1;
+  assert.deepEqual([history(wallet)[1].amount, findRefund(wallet, 0).amount], [30, 30]);
 });
