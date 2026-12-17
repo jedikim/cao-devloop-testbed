@@ -197,3 +197,12 @@ test('record rejects malformed entries and copies only the three fields', () => 
   entry.id = 'b';
   assert.deepEqual(log.entries(), [{ kind: 'added', id: 'a', attempts: 0 }]);
 });
+
+test('an error from the log is ignored and the queue call succeeds', () => {
+  const calls = [];
+  const queue = createRenderQueue({ log: { record(e) { calls.push(e.kind); throw new Error('down'); } } });
+  assert.equal(queue.add({ id: 'a' }).state, 'waiting');
+  assert.equal(queue.next().state, 'running');
+  assert.equal(queue.complete('a').state, 'done');
+  assert.deepEqual(calls, ['added', 'started', 'completed']);
+});

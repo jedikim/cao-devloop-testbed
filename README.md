@@ -74,10 +74,10 @@ time-outs first; to handle them without other calls, run `pool.expire()` regular
 
 ## Errors
 
-Every error is thrown before anything changes: the wallet, queue or pool is left as it was. Two
-exceptions: a custom log whose `record` throws does so after the queue has changed, and a pool's
-`take`, `complete` and `fail` first fail the jobs that are over time, even when the call is then
-rejected. `TypeError`
+Every error is thrown before anything changes: the wallet, queue or pool is left as it was. One
+exception: a pool's `take`, `complete` and `fail` first fail the jobs that are over time, even when
+the call is then rejected. An error thrown by a custom log's `record` is ignored by the queue: that
+entry is lost, the queue call still succeeds. `TypeError`
 and `RangeError` are JavaScript's built-in errors; only the custom error classes are exported, each
 from the module named in its "Thrown by" cell. An optional value that is omitted or `undefined`
 uses its default (`initial` 0, `spendLimit` `DEFAULT_SPEND_LIMIT`, `maxAttempts` 3, `priority` 0,
@@ -98,7 +98,7 @@ the `filter` and its `id` and `kind`). Functions that take a wallet expect one m
 | `TypeError` | `log.record(entry)` | `entry` is not an object, or `entry.id` is not a non-empty string |
 | `TypeError` | `createWorkerPool(options)` | `options` is not an object, `options.queue` has no `next`, `complete` and `fail` functions, or `options.now` is given but is not a function |
 | `TypeError` | `pool.addWorker(worker)` | `worker` is not an object, or `worker.id` is not a non-empty string |
-| `TypeError` | `pool.take(workerId)`, `pool.complete(workerId, job)`, `pool.fail(workerId, job)` | `workerId` is not a non-empty string, or `job` is not an object |
+| `TypeError` | `pool.take(workerId)`, `pool.complete(workerId, job)`, `pool.fail(workerId, job)` | `workerId` is not a non-empty string, `job` is not an object, or `job.id` is not a non-empty string |
 | `TypeError` | `renderPrice(job)` | `job` is not an object, or `job.rush` is neither a boolean nor omitted |
 | `RangeError` | `assertPoints(value, name)` | `value` is not a non-negative safe integer |
 | `RangeError` | `createWallet(initial, options)` | `initial`, or `options.spendLimit` when given, is not a non-negative safe integer |

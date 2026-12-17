@@ -81,14 +81,18 @@ export function createWorkerPool(options) {
   }
 
   /**
-   * Fails every holding taken more than `timeoutMs` before `time`, oldest first.
+   * Fails every holding taken more than `timeoutMs` before `time`, oldest
+   * first. Each holding is removed just before its own queue.fail(), so if
+   * one call throws, the later ones stay held for the next call.
    * @param {number} time
    * @returns {object[]} the jobs as the queue returned them from fail()
    */
   function expireAt(time) {
     const over = holdings.filter((h) => time - h.since > timeoutMs);
-    holdings = holdings.filter((h) => !over.includes(h));
-    return over.map((h) => queue.fail(h.id));
+    return over.map((h) => {
+      holdings = holdings.filter((other) => other !== h);
+      return queue.fail(h.id);
+    });
   }
 
   /**
@@ -148,12 +152,12 @@ export function createWorkerPool(options) {
     assertWorker(workerId);
     assertObject(job, 'job');
     const { id, attempts } = job;
+    assertNonEmptyString(id, 'job.id');
     expireAt(clock());
     const held = holdings.find((h) => h.workerId === workerId && h.id === id && h.attempts === attempts);
     if (held === undefined) throw new JobNotHeldError(workerId, id, attempts);
-    const result = queue[report](id);
     holdings = holdings.filter((h) => h !== held);
-    return result;
+    return queue[report](id);
   }
 
   return Object.freeze({

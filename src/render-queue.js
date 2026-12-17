@@ -80,7 +80,9 @@ const QUEUE_CSV_HEADER = ['id', 'priority', 'state', 'attempts'];
  *   `maxAttempts`: the total number of times a job may be started (a positive
  *   safe integer, default 3); `log`: a job log from createJobLog() that gets
  *   one entry per successful add, next, complete and fail, recorded after the
- *   queue has changed (omit it to record nothing)
+ *   queue has changed (omit it to record nothing). An error thrown by the
+ *   log's `record` is caught and ignored: that entry is lost, the queue call
+ *   still succeeds
  * @returns {RenderQueue} a frozen object; every job it returns is a copy
  * @throws {TypeError} if `options` is given but is not an object, or `log` is
  *   given but has no `record` function
@@ -95,12 +97,19 @@ export function createRenderQueue(options = {}) {
   }
 
   /**
-   * Adds an entry for `record` to the log, if there is one.
+   * Adds an entry for `record` to the log, if there is one. A broken log
+   * must not break a queue call that has already changed the queue, so an
+   * error from its `record` is ignored.
    * @param {string} kind
    * @param {{ id: string, attempts: number }} record
    */
   function note(kind, record) {
-    if (log !== undefined) log.record({ kind, id: record.id, attempts: record.attempts });
+    if (log === undefined) return;
+    try {
+      log.record({ kind, id: record.id, attempts: record.attempts });
+    } catch {
+      // the entry is lost; the queue has changed and the call succeeds
+    }
   }
 
   /** Every job the queue knows, in any state, by id; Map order is the order jobs were first added. */

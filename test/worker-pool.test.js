@@ -152,3 +152,43 @@ test('invalid pool options and a broken clock are rejected', () => {
   }
   assert.deepEqual(createWorkerPool(ok).expire(), []); // default clock: Date.now
 });
+
+test('a log that always throws leaves the same queue state as no log', () => {
+  const run = (log) => {
+    const clock = { time: 0 };
+    const queue = createRenderQueue({ maxAttempts: 2, log });
+    const pool = createWorkerPool({ queue, timeoutMs: 10, now: () => clock.time });
+    pool.addWorker({ id: 'w', limit: 3 });
+    for (const id of ['a', 'b', 'c', 'd']) queue.add({ id });
+    const a = pool.take('w');
+    const b = pool.take('w');
+    pool.take('w');
+    const results = [pool.complete('w', a), pool.fail('w', b), pool.take('w'), pool.take('w')];
+    clock.time = 11;
+    results.push(pool.expire(), pool.take('w'));
+    return { results, stats: queue.stats(), csv: queue.toCsv() };
+  };
+  const broken = { record() { throw new Error('log down'); } };
+  const expected = run(undefined);
+  assert.equal(expected.results[4].length, 3); // several jobs timed out at once
+  assert.deepEqual(run(broken), expected);
+});
+
+test('when one expired job was reported directly to the queue, the next expire() handles the rest', () => {
+  const { pool, clock, queue } = setup({ maxAttempts: 2, ids: ['a', 'b', 'c'] });
+  pool.addWorker({ id: 'w3', limit: 3 });
+  for (let i = 0; i < 3; i += 1) pool.take('w3');
+  queue.complete('a'); // bypasses the pool
+  clock.time += 101;
+  assert.throws(() => pool.expire(), { name: 'JobNotRunningError' });
+  assert.deepEqual(pool.expire().map((job) => [job.id, job.state]), [['b', 'waiting'], ['c', 'waiting']]);
+  assert.deepEqual(queue.stats(), { waiting: 2, running: 0, done: 1, failed: 0 });
+  assert.deepEqual(pool.expire(), []);
+});
+
+test('a job id that is not a non-empty string is a TypeError', () => {
+  const { pool } = setup();
+  for (const id of [1n, 1, '', undefined]) {
+    assert.throws(() => pool.complete('w1', { id, attempts: 1 }), { name: 'TypeError', message: 'job.id must be a non-empty string' });
+  }
+});
