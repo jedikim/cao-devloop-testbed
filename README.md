@@ -18,10 +18,11 @@ What to look at:
 - **Check runs** `codex/build-test` and `fable/final-review` on each pull request.
 - **Reviews** by the kit's GitHub App: the conductor's approval or change request.
 
-The project itself has three small dependency-free features: a points wallet (`src/wallet.js`), a
-render queue for video production jobs (`src/render-queue.js`), and render job prices
-(`src/pricing.js`). The wallet and the queue export CSV through a shared helper (`src/csv.js`), and
-all three share their argument checks (`src/validate.js`). `renderPrice({ seconds, resolution, rush })`
+The project itself has four small dependency-free features: a points wallet (`src/wallet.js`), a
+render queue for video production jobs (`src/render-queue.js`), a job log for that queue
+(`src/job-log.js`), and render job prices (`src/pricing.js`). The wallet and the queue export CSV
+through a shared helper (`src/csv.js`), and all of them share their argument checks
+(`src/validate.js`). `renderPrice({ seconds, resolution, rush })`
 charges 2, 3 or 6 points per second for 720p, 1080p or 4k, 1.5 times (rounded up) for a rush job,
 and at least 50 points.
 
@@ -57,13 +58,19 @@ console.log(queue.stats()); // → { waiting: 0, running: 0, done: 3, failed: 0 
 console.log(JSON.stringify(queue.toCsv())); // → "id,priority,state,attempts\r\ntrailer,1,done,2\r\nteaser,1,done,1\r\nfinal-cut,5,done,1"
 ```
 
+To keep a history of the queue, create it with a log: `const log = createJobLog({ maxEntries: 1000 })`,
+then `createRenderQueue({ log })`. Every successful `add`, `next`, `complete` and `fail` adds one
+`{ kind, id, attempts }` entry (`added`, `started`, `completed`, `retried` or `failed`), and
+`log.entries({ id, kind })` returns the matching ones, oldest first.
+
 ## Errors
 
 Every error is thrown before anything changes: the wallet or queue is left as it was. `TypeError`
 and `RangeError` are JavaScript's built-in errors; only the custom error classes are exported, each
 from the module named in its "Thrown by" cell. An optional value that is omitted or `undefined`
 uses its default (`initial` 0, `spendLimit` `DEFAULT_SPEND_LIMIT`, `maxAttempts` 3, `priority` 0,
-`rush` false) or, for `options` and `memo`, counts as omitted. Functions that take a wallet expect one made by
+`rush` false) or counts as omitted (`options`, `memo`, `log`, `maxEntries` keeps every entry, and
+the `filter` and its `id` and `kind`). Functions that take a wallet expect one made by
 `createWallet()`.
 
 | Error | Thrown by | When |
@@ -73,6 +80,10 @@ uses its default (`initial` 0, `spendLimit` `DEFAULT_SPEND_LIMIT`, `maxAttempts`
 | `TypeError` | `createRenderQueue(options)` | `options` is given but is not an object |
 | `TypeError` | `queue.add(job)` | `job` is not an object, or `job.id` is not a non-empty string |
 | `TypeError` | `queue.complete(id)`, `queue.fail(id)` | `id` is not a non-empty string |
+| `TypeError` | `createRenderQueue(options)` | `options.log` is given but is not a job log (has no `record` function) |
+| `TypeError` | `createJobLog(options)` | `options` is given but is not an object |
+| `TypeError` | `log.entries(filter)` | `filter` is given but is not an object, or `filter.id` is given but is not a non-empty string |
+| `TypeError` | `log.record(entry)` | `entry` is not an object, or `entry.id` is not a non-empty string |
 | `TypeError` | `renderPrice(job)` | `job` is not an object, or `job.rush` is neither a boolean nor omitted |
 | `RangeError` | `assertPoints(value, name)` | `value` is not a non-negative safe integer |
 | `RangeError` | `createWallet(initial, options)` | `initial`, or `options.spendLimit` when given, is not a non-negative safe integer |
@@ -82,6 +93,9 @@ uses its default (`initial` 0, `spendLimit` `DEFAULT_SPEND_LIMIT`, `maxAttempts`
 | `RangeError` | `summary(wallet)` | the charged, spent or refunded total would exceed `Number.MAX_SAFE_INTEGER` |
 | `RangeError` | `createRenderQueue(options)` | `options.maxAttempts` is not a positive safe integer |
 | `RangeError` | `queue.add(job)` | `job.priority` is not a safe integer |
+| `RangeError` | `createJobLog(options)` | `options.maxEntries` is given but is not a positive safe integer |
+| `RangeError` | `log.entries(filter)` | `filter.kind` is given but is not `added`, `started`, `completed`, `retried` or `failed` |
+| `RangeError` | `log.record(entry)` | `entry.kind` is not one of those five, or `entry.attempts` is not a non-negative safe integer |
 | `RangeError` | `renderPrice(job)` | `job.seconds` is not a positive safe integer, `job.resolution` is not `'720p'`, `'1080p'` or `'4k'` (other names such as `toString` included), or the price would exceed `Number.MAX_SAFE_INTEGER` |
 | `SpendLimitError` | `spend()` (`src/wallet.js`) | `amount` is above the wallet's spend limit: its own, or `DEFAULT_SPEND_LIMIT` (10000). Carries `limit` and `requested`. Checked before the balance |
 | `InsufficientPointsError` | `spend()` (`src/wallet.js`) | `amount` is above the balance. Carries `available` and `requested` |

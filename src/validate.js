@@ -36,3 +36,25 @@ export function assertOptional(value, type, name) {
     throw new TypeError(`${name} must be a ${type} or omitted`);
   }
 }
+
+/**
+ * Throws a RangeError unless `value` is a non-negative safe integer.
+ * @param {unknown} value
+ * @param {string} name used in the message: `<name> must be a non-negative safe integer`
+ */
+export function assertNonNegativeInteger(value, name) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new RangeError(`${name} must be a non-negative safe integer`);
+  }
+}
+
+/**
+ * Throws a TypeError unless `value` is a non-empty string.
+ * @param {unknown} value
+ * @param {string} name used in the message: `<name> must be a non-empty string`
+ */
+export function assertNonEmptyString(value, name) {
+  if (typeof value !== 'string' || value === '') {
+    throw new TypeError(`${name} must be a non-empty string`);
+  }
+}

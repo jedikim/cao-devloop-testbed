@@ -17,6 +17,9 @@ test('existing functions keep their error types and messages', () => {
     [() => createRenderQueue(null), TypeError, 'options must be an object'],
     [() => createRenderQueue({ maxAttempts: 0 }), RangeError, 'maxAttempts must be a positive safe integer'],
     [() => createRenderQueue().add(null), TypeError, 'job must be an object'],
+    [() => createRenderQueue().add({ id: '' }), TypeError, 'id must be a non-empty string'],
+    [() => createRenderQueue().complete(5), TypeError, 'id must be a non-empty string'],
+    [() => createWallet(-1), RangeError, 'initial must be a non-negative safe integer'],
   ];
   for (const [call, type, message] of cases) {
     assert.throws(call, (err) => err.constructor === type && err.message === message, message);

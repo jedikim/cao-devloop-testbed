@@ -1,7 +1,9 @@
 // A tiny points wallet. Agents extend this module one Jira task at a time.
 
 import { formatCsv } from './csv.js';
-import { assertObject, assertOptional, assertPositiveInteger } from './validate.js';
+import {
+  assertNonNegativeInteger, assertObject, assertOptional, assertPositiveInteger,
+} from './validate.js';
 
 /**
  * Throws a RangeError unless `value` is a non-negative safe integer.
@@ -9,9 +11,7 @@ import { assertObject, assertOptional, assertPositiveInteger } from './validate.
  * @param {string} name
  */
 export function assertPoints(value, name) {
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new RangeError(`${name} must be a non-negative safe integer`);
-  }
+  assertNonNegativeInteger(value, name);
 }
 
 /**
