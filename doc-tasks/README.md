@@ -9,3 +9,4 @@ report, and what the reviews found.
 | [CDL-1](CDL-1-spend-limit/README.md) | Limit how many points one spend can use | 4 | [#5](https://github.com/jedikim/cao-devloop-testbed/pull/5) |
 | [KAN-38](KAN-38-ledger-csv-export/README.md) | Export the ledger as CSV | 2 | [#4](https://github.com/jedikim/cao-devloop-testbed/pull/4) |
 | [YSFAI-1](YSFAI-1-render-queue/README.md) | Add a video render queue with priorities and retries | 3 | [#6](https://github.com/jedikim/cao-devloop-testbed/pull/6) |
+| [YSFAI-5](YSFAI-5-render-queue-csv/README.md) | Export the render queue's jobs as CSV and list the library's errors | 3 | [#8](https://github.com/jedikim/cao-devloop-testbed/pull/8) |
