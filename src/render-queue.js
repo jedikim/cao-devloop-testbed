@@ -1,7 +1,9 @@
 // A render queue for video production jobs: jobs wait, run, and end done or failed.
 
 import { formatCsv } from './csv.js';
-import { assertNonEmptyString, assertObject, assertPositiveInteger } from './validate.js';
+import {
+  assertNonEmptyString, assertObject, assertOptionalJobLog, assertPositiveInteger,
+} from './validate.js';
 
 /**
  * @typedef {'waiting' | 'running' | 'done' | 'failed'} JobState
@@ -92,9 +94,7 @@ export function createRenderQueue(options = {}) {
   assertObject(options, 'options');
   const { maxAttempts = 3, log } = options;
   assertPositiveInteger(maxAttempts, 'maxAttempts');
-  if (log !== undefined && (log === null || typeof log.record !== 'function')) {
-    throw new TypeError('log must be a job log');
-  }
+  assertOptionalJobLog(log);
 
   /**
    * Adds an entry for `record` to the log, if there is one. A broken log
