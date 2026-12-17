@@ -129,6 +129,20 @@ export function createRenderOrders(options = {}) {
   }
 
   /**
+   * Returns the internal record of an order. Reads no wallet.
+   * @param {unknown} number
+   * @returns {object}
+   * @throws {RangeError} if `number` is not a positive safe integer
+   * @throws {UnknownOrderError} if there is no order with this number
+   */
+  function knownOrder(number) {
+    assertPositiveInteger(number, 'number');
+    const order = orders.get(number);
+    if (order === undefined) throw new UnknownOrderError(number);
+    return order;
+  }
+
+  /**
    * Returns an order as it is now.
    * @param {number} number
    * @returns {Order} a copy
@@ -136,10 +150,7 @@ export function createRenderOrders(options = {}) {
    * @throws {UnknownOrderError} if there is no order with this number
    */
   function get(number) {
-    assertPositiveInteger(number, 'number');
-    const order = orders.get(number);
-    if (order === undefined) throw new UnknownOrderError(number);
-    return toOrder(order);
+    return toOrder(knownOrder(number));
   }
 
   /**
@@ -158,9 +169,7 @@ export function createRenderOrders(options = {}) {
    * @throws {OrderNotWaitingError} if the order is running, done, failed or cancelled
    */
   function cancel(number) {
-    assertPositiveInteger(number, 'number');
-    const order = orders.get(number);
-    if (order === undefined) throw new UnknownOrderError(number);
+    const order = knownOrder(number);
     if (order.state !== 'waiting') throw new OrderNotWaitingError(number, order.state);
     try {
       refund(order.wallet, order.ledgerIndex, `refund of cancelled render order ${number}`);

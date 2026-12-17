@@ -139,6 +139,22 @@ test('the README error table also lists the built-in TypeError and RangeError', 
   }
 });
 
+test('the README error table has the built-in error rows of both cancel calls', () => {
+  const rows = parseErrorTable(README) ?? [];
+  const has = (error, call, words) => rows.some((r) => r.error === error && r.thrownBy.includes(`\`${call}\``)
+    && words.every((w) => r.when.includes(w)));
+  assert.ok(has('TypeError', 'queue.cancel(id)', ['`id` is not a non-empty string']), 'TypeError queue.cancel(id)');
+  assert.ok(has('RangeError', 'orders.cancel(number)', ['`number` is not a positive safe integer']), 'RangeError orders.cancel bad number');
+  assert.ok(has('RangeError', 'orders.cancel(number)', ['Number.MAX_SAFE_INTEGER', 'nothing changes']), 'RangeError orders.cancel overflow');
+});
+
+test('the README describes orders.cancel and the cancelled log kind', () => {
+  const text = linesOutsideFences(README).join('\n').replace(/\s+/g, ' ');
+  assert.match(text, /`orders\.cancel\(number\)` cancels an order that has not started/);
+  assert.match(text, /`orders\.queue` has no `cancel`/);
+  assert.match(text, /one `\{ kind, id, attempts \}` entry \([^)]*`cancelled`\)/);
+});
+
 test('the README error table describes both RefundError codes', () => {
   const row = (parseErrorTable(README) ?? []).find((r) => r.error === 'RefundError');
   assert.ok(row, 'no RefundError row');

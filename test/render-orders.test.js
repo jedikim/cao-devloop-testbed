@@ -279,6 +279,18 @@ test('a refund that would overflow is passed on and changes nothing; the cancel 
   assert.equal(orders.queue.next().id, 'order-2');
 });
 
+test('after a cancel refused for overflow, next() still starts the order ahead of an equal-priority later one', () => {
+  const MAX = Number.MAX_SAFE_INTEGER;
+  const orders = createRenderOrders();
+  const full = createWallet(300, { spendLimit: MAX });
+  orders.place({ wallet: createWallet(200), seconds: 40, resolution: '720p', rush: true }); // 1, priority 1
+  orders.place({ wallet: full, seconds: 30, resolution: '1080p' }); // 2, price 90, priority 0
+  orders.place({ wallet: createWallet(200), seconds: 35, resolution: '720p' }); // 3, priority 0, behind 2
+  charge(full, MAX - balanceOf(full) - 89);
+  assert.throws(() => orders.cancel(2), { name: 'RangeError' });
+  assert.deepEqual([1, 2, 3].map(() => orders.queue.next()?.id), ['order-1', 'order-2', 'order-3']);
+});
+
 test('a spend refunded by hand is not paid again on cancel; any other refund failure is passed on with nothing changed', () => {
   const log = createJobLog();
   const orders = createRenderOrders({ log });
