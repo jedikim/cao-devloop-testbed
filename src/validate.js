@@ -28,7 +28,7 @@ export function assertObject(value, name, omittable = false) {
 /**
  * Throws a TypeError unless `value` is undefined or of the given `typeof`.
  * @param {unknown} value
- * @param {'string' | 'boolean'} type
+ * @param {'string' | 'boolean' | 'function'} type
  * @param {string} name used in the message: `<name> must be a <type> or omitted`
  */
 export function assertOptional(value, type, name) {

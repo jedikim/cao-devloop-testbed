@@ -5,6 +5,7 @@ import { createJobLog } from '../src/job-log.js';
 import {
   createWorkerPool, DuplicateWorkerError, UnknownWorkerError, JobNotHeldError,
 } from '../src/worker-pool.js';
+import { rejectsAll } from './rejects.js';
 
 /** A queue with jobs `ids` (default a, b, c), a log, a fake clock and a pool with workers w1 (limit 2) and w2 (limit 1). */
 function setup({ maxAttempts = 2, timeoutMs = 100, ids = ['a', 'b', 'c'] } = {}) {
@@ -58,7 +59,7 @@ test('expire fails several jobs at once, oldest first, through queue.fail()', ()
     { id: 'a', priority: 0, state: 'failed', attempts: 2 },
   ]);
   assert.deepEqual(pool.expire(), []);
-  assert.equal(a2.attempts, 2);
+  assert.throws(() => pool.complete('w1', a2), notHeld); // late report after the final failure
   assert.deepEqual(log.entries({ kind: 'retried' }).map((e) => e.id), ['a', 'b']);
   assert.deepEqual(log.entries({ kind: 'failed' }), [{ kind: 'failed', id: 'a', attempts: 2 }]);
   assert.deepEqual(queue.stats(), { waiting: 1, running: 0, done: 0, failed: 1 });
@@ -88,16 +89,10 @@ test('late, repeated and foreign reports are rejected and leave the new attempt 
   assert.equal(pool.complete('w1', b2).state, 'done');
 });
 
-test('a late report after the final failure is rejected', () => {
-  const { pool, clock, queue } = setup({ maxAttempts: 1, ids: ['a'] });
-  const a = pool.take('w1');
-  clock.time += 101;
-  assert.throws(() => pool.fail('w1', a), notHeld);
-  assert.deepEqual(queue.stats(), { waiting: 0, running: 0, done: 0, failed: 1 });
-});
-
-test('changing a returned job does not change the holding', () => {
-  const { pool, clock } = setup();
+test('changing a returned job does not change the holding; the pool is frozen, the queue unchanged', () => {
+  const { pool, clock, queue } = setup();
+  assert.ok(Object.isFrozen(pool));
+  assert.deepEqual(Object.keys(queue).sort(), ['add', 'complete', 'fail', 'next', 'stats', 'toCsv']);
   const a = pool.take('w1');
   const copy = { ...a };
   a.attempts = 9;
@@ -110,46 +105,40 @@ test('changing a returned job does not change the holding', () => {
   assert.equal(pool.take('w1').id, 'b');
 });
 
-test('the pool is frozen and the queue gets no new method', () => {
-  const { pool, queue } = setup();
-  assert.ok(Object.isFrozen(pool));
-  assert.deepEqual(Object.keys(queue).sort(), ['add', 'complete', 'fail', 'next', 'stats', 'toCsv']);
-});
-
-test('workers: duplicate, unknown and invalid', () => {
+test('invalid workers, jobs, pool options and a broken clock are rejected', () => {
   const { pool } = setup();
   assert.throws(() => pool.addWorker({ id: 'w1', limit: 1 }), (e) => e instanceof DuplicateWorkerError && e.id === 'w1');
   for (const call of [() => pool.take('x'), () => pool.complete('x', {}), () => pool.fail('x', {})]) {
     assert.throws(call, (e) => e instanceof UnknownWorkerError && e.id === 'x');
   }
-  assert.throws(() => pool.take(''), TypeError);
-  assert.throws(() => pool.complete('w1', null), TypeError);
-  assert.throws(() => pool.addWorker(null), TypeError);
-  assert.throws(() => pool.addWorker({ id: '', limit: 1 }), TypeError);
-  for (const limit of [0, -1, 1.5, '1', undefined]) {
-    assert.throws(() => pool.addWorker({ id: 'w3', limit }), { name: 'RangeError', message: 'limit must be a positive safe integer' });
-  }
   assert.throws(() => pool.complete('w1', { id: 'a', attempts: 1 }), (e) =>
     e instanceof JobNotHeldError && e.workerId === 'w1' && e.jobId === 'a' && e.attempts === 1);
-});
-
-test('invalid pool options and a broken clock are rejected', () => {
-  const queue = createRenderQueue();
-  const ok = { queue, timeoutMs: 10 };
-  assert.throws(() => createWorkerPool(null), TypeError);
-  for (const bad of [null, {}, { next() {}, complete() {} }]) {
-    assert.throws(() => createWorkerPool({ ...ok, queue: bad }), TypeError);
-  }
-  for (const timeoutMs of [0, -1, 1.5, '10', undefined]) {
-    assert.throws(() => createWorkerPool({ ...ok, timeoutMs }), RangeError);
-  }
-  assert.throws(() => createWorkerPool({ ...ok, now: 5 }), { name: 'TypeError', message: 'now must be a function or omitted' });
-  for (const time of [Number.NaN, -1, 1.5, undefined, '5', 2 ** 53]) {
-    const pool = createWorkerPool({ ...ok, now: () => time });
-    pool.addWorker({ id: 'w', limit: 1 });
-    assert.throws(() => pool.take('w'), { name: 'RangeError', message: 'clock value must be a non-negative safe integer' });
-    assert.throws(() => pool.expire(), RangeError);
-  }
+  const ok = { queue: createRenderQueue(), timeoutMs: 10 };
+  const brokenClock = (time) => {
+    const p = createWorkerPool({ ...ok, now: () => time });
+    p.addWorker({ id: 'w', limit: 1 });
+    return p;
+  };
+  const clockMessage = 'clock value must be a non-negative safe integer';
+  const badTimes = [Number.NaN, -1, 1.5, undefined, '5', 2 ** 53];
+  rejectsAll([
+    [(id) => pool.take(id), ['', 5], 'TypeError', 'workerId must be a non-empty string'],
+    [(job) => pool.complete('w1', job), [null, 'a'], 'TypeError', 'job must be an object'],
+    [(id) => pool.fail('w1', { id, attempts: 1 }), [1n, 1, '', undefined], 'TypeError', 'job.id must be a non-empty string'],
+    [(attempts) => pool.complete('w1', { id: 'a', attempts }), [0, 1.5, '1', Symbol('x'), Object.create(null), undefined],
+      'RangeError', 'job.attempts must be a positive safe integer'],
+    [(worker) => pool.addWorker(worker), [null], 'TypeError', 'worker must be an object'],
+    [(id) => pool.addWorker({ id, limit: 1 }), [''], 'TypeError', 'id must be a non-empty string'],
+    [(limit) => pool.addWorker({ id: 'w3', limit }), [0, -1, 1.5, '1', undefined], 'RangeError', 'limit must be a positive safe integer'],
+    [createWorkerPool, [null], 'TypeError', 'options must be an object'],
+    [(queue) => createWorkerPool({ ...ok, queue }), [{}, { next() {}, complete() {} }],
+      'TypeError', 'queue must have next, complete and fail functions'],
+    [(timeoutMs) => createWorkerPool({ ...ok, timeoutMs }), [0, -1, 1.5, '10', undefined],
+      'RangeError', 'timeoutMs must be a positive safe integer'],
+    [(now) => createWorkerPool({ ...ok, now }), [5], 'TypeError', 'now must be a function or omitted'],
+    [(time) => brokenClock(time).take('w'), badTimes, 'RangeError', clockMessage],
+    [(time) => brokenClock(time).expire(), badTimes, 'RangeError', clockMessage],
+  ]);
   assert.deepEqual(createWorkerPool(ok).expire(), []); // default clock: Date.now
 });
 
@@ -186,13 +175,6 @@ test('when one expired job was reported directly to the queue, the next expire()
   assert.deepEqual(pool.expire(), []);
 });
 
-test('a job id that is not a non-empty string is a TypeError', () => {
-  const { pool } = setup();
-  for (const id of [1n, 1, '', undefined]) {
-    assert.throws(() => pool.complete('w1', { id, attempts: 1 }), { name: 'TypeError', message: 'job.id must be a non-empty string' });
-  }
-});
-
 test('after a direct queue.fail(), a new take by another worker makes the old holding stale', () => {
   const scenario = () => {
     const { pool, clock, queue } = setup({ maxAttempts: 2, ids: ['a'] });
@@ -214,4 +196,70 @@ test('after a direct queue.fail(), a new take by another worker makes the old ho
   assert.throws(() => pool.complete('w1', old), notHeld);
   assert.deepEqual(pool.complete('w2', current), { id: 'a', priority: 0, state: 'done', attempts: 2 });
   assert.equal(pool.take('w1'), null); // w1's place is free again; nothing waits
+});
+
+test('limit 1: complete, fail and a time-out (handled by take itself) each free the place', () => {
+  for (const free of ['complete', 'fail', 'timeout']) {
+    const { pool, clock, log } = setup();
+    const a = pool.take('w2'); // limit 1, b and c wait
+    assert.equal(pool.take('w2'), null, free);
+    if (free === 'timeout') clock.time += 101;
+    else pool[free]('w2', a);
+    assert.equal(pool.take('w2').id, 'b', free);
+    assert.equal(log.entries({ id: 'a', kind: 'retried' }).length, free === 'complete' ? 0 : 1, free);
+  }
+});
+
+test('a rejected call leaves an overdue job alone; the next valid call handles it', () => {
+  const { pool, clock, log, queue } = setup({ maxAttempts: 1 });
+  pool.take('w1');
+  clock.time += 101;
+  assert.throws(() => pool.take('missing'), UnknownWorkerError);
+  assert.throws(() => pool.complete('w1', null), TypeError);
+  assert.deepEqual([queue.stats().running, log.entries({ kind: 'failed' })], [1, []]);
+  assert.deepEqual(pool.expire().map((job) => job.state), ['failed']);
+});
+
+/** A pool whose log runs `hooks.record(entry)` and keeps the messages of what it throws. */
+function hooked() {
+  const hooks = { record() {}, errors: [] };
+  const log = { record(entry) { try { hooks.record(entry); } catch (e) { hooks.errors.push(e.message); } } };
+  const clock = { time: 0 };
+  const queue = createRenderQueue({ maxAttempts: 2, log });
+  const pool = createWorkerPool({ queue, timeoutMs: 10, now: () => clock.time });
+  pool.addWorker({ id: 'w1', limit: 1 });
+  pool.addWorker({ id: 'w2', limit: 2 });
+  return { hooks, clock, queue, pool };
+}
+
+const busy = 'the pool is busy: take() was called during another pool call';
+
+test('a take from inside a log record during take is refused, so only one job starts', () => {
+  const { hooks, queue, pool } = hooked();
+  queue.add({ id: 'a' });
+  queue.add({ id: 'b' });
+  hooks.record = (entry) => entry.kind === 'started' && pool.take('w1');
+  const a = pool.take('w1');
+  hooks.record = () => {};
+  assert.deepEqual([hooks.errors, queue.stats()], [[busy], { waiting: 1, running: 1, done: 0, failed: 0 }]);
+  assert.equal(pool.take('w1'), null);
+  assert.equal(pool.complete('w1', a).state, 'done');
+  assert.equal(pool.take('w1').id, 'b');
+});
+
+test('a take from inside a log record during expire cannot start an attempt that the expire then fails', () => {
+  const { hooks, clock, queue, pool } = hooked();
+  queue.add({ id: 'a' });
+  pool.take('w2');
+  queue.add({ id: 'b', priority: 1 });
+  pool.take('w2');
+  clock.time = 11;
+  hooks.record = (entry) => entry.kind === 'retried' && entry.id === 'a' && pool.take('w1');
+  assert.deepEqual(pool.expire().map((job) => [job.id, job.state, job.attempts]), [['a', 'waiting', 1], ['b', 'waiting', 1]]);
+  hooks.record = () => {};
+  assert.deepEqual([hooks.errors, queue.stats().running], [[busy], 0]);
+  assert.throws(() => pool.fail('w1', { id: 'x', attempts: 1 }), notHeld); // a call that throws releases the pool
+  const b = pool.take('w1');
+  assert.deepEqual([b.id, b.attempts], ['b', 2]);
+  assert.equal(pool.complete('w1', b).state, 'done');
 });

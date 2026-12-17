@@ -1,39 +1,24 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { inspect } from 'node:util';
+import { rejectsAll } from './rejects.js';
 import { renderPrice } from '../src/pricing.js';
 
 const MAX = Number.MAX_SAFE_INTEGER;
 
-test('renderPrice charges 2, 3 and 6 points per second for 720p, 1080p and 4k', () => {
-  assert.equal(renderPrice({ seconds: 100, resolution: '720p' }), 200);
-  assert.equal(renderPrice({ seconds: 100, resolution: '1080p' }), 300);
-  assert.equal(renderPrice({ seconds: 100, resolution: '4k' }), 600);
-  assert.equal(renderPrice({ seconds: 100, resolution: '4k', rush: false }), 600);
-});
-
-test('rush is 1.5 times, rounded up', () => {
-  assert.equal(renderPrice({ seconds: 100, resolution: '720p', rush: true }), 300); // 200 * 1.5, no fraction
-  assert.equal(renderPrice({ seconds: 51, resolution: '1080p', rush: true }), 230); // 153 * 1.5 = 229.5
-  assert.equal(renderPrice({ seconds: 51, resolution: '1080p' }), 153);
-});
-
-test('a price below 50 points becomes 50', () => {
-  assert.equal(renderPrice({ seconds: 1, resolution: '720p' }), 50); // 2
-  assert.equal(renderPrice({ seconds: 24, resolution: '720p' }), 50); // 48, just below
-  assert.equal(renderPrice({ seconds: 25, resolution: '720p' }), 50); // exactly 50
-  assert.equal(renderPrice({ seconds: 17, resolution: '1080p' }), 51); // just above
-});
-
-test('the minimum is applied after rush', () => {
-  // rush lifts 48 over the minimum: 48 * 1.5 = 72
-  assert.equal(renderPrice({ seconds: 24, resolution: '720p', rush: true }), 72);
-  // rush leaves 30 under it: 30 * 1.5 = 45, then 50
-  assert.equal(renderPrice({ seconds: 10, resolution: '1080p', rush: true }), 50);
-  // rush lifts 33 to exactly 50 (49.5 rounded up)
-  assert.equal(renderPrice({ seconds: 11, resolution: '1080p', rush: true }), 50);
-  // rush lifts 34 just over: 51
-  assert.equal(renderPrice({ seconds: 17, resolution: '720p', rush: true }), 51);
+test('rates, rush rounded up, and the minimum of 50 applied after rush', () => {
+  const cases = [
+    // [seconds, resolution, rush, price, why]
+    [100, '720p', undefined, 200, '2 per second'], [100, '1080p', undefined, 300, '3 per second'],
+    [100, '4k', false, 600, '6 per second'], [100, '720p', true, 300, 'rush 200 * 1.5, no fraction'],
+    [51, '1080p', true, 230, 'rush 153 * 1.5 = 229.5 rounded up'], [1, '720p', undefined, 50, '2 lifted to 50'],
+    [24, '720p', undefined, 50, '48, just below'], [25, '720p', undefined, 50, 'exactly 50'],
+    [17, '1080p', undefined, 51, 'just above'], [24, '720p', true, 72, 'rush lifts 48 over the minimum'],
+    [10, '1080p', true, 50, 'rush leaves 30 * 1.5 = 45 under it'], [11, '1080p', true, 50, 'rush 49.5 rounds up to 50'],
+    [17, '720p', true, 51, 'rush lifts 34 just over'],
+  ];
+  for (const [seconds, resolution, rush, price, why] of cases) {
+    assert.equal(renderPrice({ seconds, resolution, rush }), price, why);
+  }
 });
 
 test('renderPrice is exact where floating point would round', () => {
@@ -46,51 +31,24 @@ test('renderPrice is exact where floating point would round', () => {
 });
 
 test('a price above MAX_SAFE_INTEGER is a RangeError', () => {
-  const over = [
+  rejectsAll([[renderPrice, [
     { seconds: (MAX + 1) / 2, resolution: '720p' }, // 2 ** 53
     { seconds: 3002399751580331, resolution: '720p', rush: true }, // MAX + 2
     { seconds: MAX, resolution: '4k' },
-  ];
-  for (const job of over) {
-    assert.throws(() => renderPrice(job), { name: 'RangeError', message: 'price would exceed Number.MAX_SAFE_INTEGER' }, inspect(job));
-  }
+  ], 'RangeError', 'price would exceed Number.MAX_SAFE_INTEGER']]);
 });
 
-test('renderPrice rejects a job that is not an object with TypeError', () => {
-  for (const bad of [undefined, null, 10, '720p', true]) {
-    assert.throws(() => renderPrice(bad), { name: 'TypeError', message: 'job must be an object' }, inspect(bad));
-  }
-});
-
-test('renderPrice rejects seconds that are not a positive safe integer with RangeError', () => {
-  for (const bad of [undefined, 0, -0, -1, 1.5, Number.NaN, Infinity, '10', null, 10n, true, MAX + 1]) {
-    assert.throws(
-      () => renderPrice({ seconds: bad, resolution: '720p' }),
-      { name: 'RangeError', message: 'seconds must be a positive safe integer' },
-      inspect(bad),
-    );
-  }
-});
-
-test('renderPrice rejects any other resolution with RangeError, including inherited names', () => {
-  const bad = [undefined, null, '', '480p', '4K', '1080P', ' 4k', '1080', 1080, 720,
-    'toString', 'constructor', '__proto__', 'hasOwnProperty', 'valueOf', 'size', 'get', ['4k'], new String('4k')];
-  for (const resolution of bad) {
-    assert.throws(
-      () => renderPrice({ seconds: 10, resolution }),
-      { name: 'RangeError', message: 'resolution must be one of 720p, 1080p, 4k' },
-      inspect(resolution),
-    );
-  }
-});
-
-test('renderPrice rejects rush that is neither a boolean nor omitted with TypeError', () => {
-  assert.equal(renderPrice({ seconds: 100, resolution: '720p', rush: undefined }), 200);
-  for (const bad of [null, 0, 1, 'true', 'false', '', {}, new Boolean(true)]) {
-    assert.throws(
-      () => renderPrice({ seconds: 100, resolution: '720p', rush: bad }),
-      { name: 'TypeError', message: 'rush must be a boolean or omitted' },
-      inspect(bad),
-    );
-  }
+test('renderPrice rejects invalid input', () => {
+  const job = (fields) => () => renderPrice({ seconds: 100, resolution: '720p', ...fields });
+  assert.equal(job({ rush: undefined })(), 200);
+  rejectsAll([
+    [(bad) => renderPrice(bad), [undefined, null, 10, '720p', true], 'TypeError', 'job must be an object'],
+    [(bad) => job({ seconds: bad })(), [undefined, 0, -0, -1, 1.5, Number.NaN, Infinity, '10', null, 10n, true, MAX + 1],
+      'RangeError', 'seconds must be a positive safe integer'],
+    [(bad) => job({ resolution: bad })(), [undefined, null, '', '480p', '4K', '1080P', ' 4k', '1080', 1080, 720, 'toString',
+      'constructor', '__proto__', 'hasOwnProperty', 'valueOf', 'size', 'get', ['4k'], new String('4k')],
+    'RangeError', 'resolution must be one of 720p, 1080p, 4k'],
+    [(bad) => job({ rush: bad })(), [null, 0, 1, 'true', 'false', '', {}, new Boolean(true)],
+      'TypeError', 'rush must be a boolean or omitted'],
+  ]);
 });

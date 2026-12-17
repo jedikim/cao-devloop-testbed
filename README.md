@@ -71,15 +71,16 @@ given with `pool.complete(workerId, job)` or `pool.fail(workerId, job)`. Once a 
 its jobs are taken and reported only through the pool, never with `queue.next()`, `queue.complete()`
 or `queue.fail()` directly.
 A job held for more than `timeoutMs` milliseconds is failed through `queue.fail()`, which decides
-whether it waits again; a late report of it is rejected. `take`, `complete` and `fail` handle
-time-outs first; to handle them without other calls, run `pool.expire()` regularly.
+whether it waits again; a late report of it is rejected. A call with an invalid argument or an
+unknown worker is rejected before anything happens; a valid `take`, `complete` or `fail` handles
+time-outs first. To handle them without other calls, run `pool.expire()` regularly.
 
 ## Errors
 
 Every error is thrown before anything changes: the wallet, queue or pool is left as it was. One
-exception: a pool's `take`, `complete` and `fail` first fail the jobs that are over time, even when
-the call is then rejected. An error thrown by a custom log's `record` is ignored by the queue: that
-entry is lost, the queue call still succeeds. `TypeError`
+exception: a valid pool `take`, `complete` or `fail` first fails the jobs that are over time, even
+when the call is then rejected. An error thrown by a custom log's `record` is ignored by the queue:
+that entry may be missing, the queue call still succeeds. `TypeError`
 and `RangeError` are JavaScript's built-in errors; only the custom error classes are exported, each
 from the module named in its "Thrown by" cell. An optional value that is omitted or `undefined`
 uses its default (`initial` 0, `spendLimit` `DEFAULT_SPEND_LIMIT`, `maxAttempts` 3, `priority` 0,
@@ -98,9 +99,10 @@ the `filter` and its `id` and `kind`). Functions that take a wallet expect one m
 | `TypeError` | `createJobLog(options)` | `options` is given but is not an object |
 | `TypeError` | `log.entries(filter)` | `filter` is given but is not an object, or `filter.id` is given but is not a non-empty string |
 | `TypeError` | `log.record(entry)` | `entry` is not an object, or `entry.id` is not a non-empty string |
-| `TypeError` | `createWorkerPool(options)` | `options` is not an object, `options.queue` has no `next`, `complete` and `fail` functions, or `options.now` is given but is not a function |
+| `TypeError` | `createWorkerPool(options)` | `options` is not an object, `options.queue` lacks any of the functions `next`, `complete` and `fail`, or `options.now` is given but is not a function |
 | `TypeError` | `pool.addWorker(worker)` | `worker` is not an object, or `worker.id` is not a non-empty string |
-| `TypeError` | `pool.take(workerId)`, `pool.complete(workerId, job)`, `pool.fail(workerId, job)` | `workerId` is not a non-empty string, `job` is not an object, or `job.id` is not a non-empty string |
+| `TypeError` | `pool.take(workerId)`, `pool.complete(workerId, job)`, `pool.fail(workerId, job)` | `workerId` is not a non-empty string; for `complete` and `fail` also: `job` is not an object, or `job.id` is not a non-empty string |
+| `Error` | `pool.take()`, `pool.complete()`, `pool.fail()`, `pool.expire()` | called while another of these pool calls is running (from a log's `record`): "the pool is busy" |
 | `TypeError` | `renderPrice(job)` | `job` is not an object, or `job.rush` is neither a boolean nor omitted |
 | `RangeError` | `assertPoints(value, name)` | `value` is not a non-negative safe integer |
 | `RangeError` | `createWallet(initial, options)` | `initial`, or `options.spendLimit` when given, is not a non-negative safe integer |
@@ -115,6 +117,7 @@ the `filter` and its `id` and `kind`). Functions that take a wallet expect one m
 | `RangeError` | `log.record(entry)` | `entry.kind` is not one of those five, or `entry.attempts` is not a non-negative safe integer |
 | `RangeError` | `createWorkerPool(options)` | `options.timeoutMs` is not a positive safe integer |
 | `RangeError` | `pool.addWorker(worker)` | `worker.limit` is not a positive safe integer |
+| `RangeError` | `pool.complete(workerId, job)`, `pool.fail(workerId, job)` | `job.attempts` is not a positive safe integer |
 | `RangeError` | `pool.take()`, `pool.complete()`, `pool.fail()`, `pool.expire()` | the clock (`now`, default `Date.now`) returns something other than a non-negative safe integer |
 | `RangeError` | `renderPrice(job)` | `job.seconds` is not a positive safe integer, `job.resolution` is not `'720p'`, `'1080p'` or `'4k'` (other names such as `toString` included), or the price would exceed `Number.MAX_SAFE_INTEGER` |
 | `SpendLimitError` | `spend()` (`src/wallet.js`) | `amount` is above the wallet's spend limit: its own, or `DEFAULT_SPEND_LIMIT` (10000). Carries `limit` and `requested`. Checked before the balance |
@@ -122,7 +125,7 @@ the `filter` and its `id` and `kind`). Functions that take a wallet expect one m
 | `RefundError` | `refund()` (`src/wallet.js`) | `code: 'NOT_A_SPEND'`: the entry at `index` is a charge or a refund. `code: 'ALREADY_REFUNDED'`: that spend was refunded before. Carries `code` and `index` |
 | `DuplicateJobError` | `queue.add(job)` (`src/render-queue.js`) | the queue already knows `job.id`, whatever the job's state. Carries `id` |
 | `UnknownJobError` | `queue.complete(id)`, `queue.fail(id)` (`src/render-queue.js`) | the queue knows no job with `id`. Carries `id` |
-| `JobNotRunningError` | `queue.complete(id)`, `queue.fail(id)` (`src/render-queue.js`) | the job is waiting, done or failed. Carries `id` and `state` |
+| `JobNotRunningError` | `queue.complete(id)`, `queue.fail(id)` (`src/render-queue.js`) | the job is waiting, done or failed. Carries `id` and `state`. Also from a pool call after a held job was reported to the queue directly |
 | `DuplicateWorkerError` | `pool.addWorker(worker)` (`src/worker-pool.js`) | the pool already has a worker with `worker.id`. Carries `id` |
 | `UnknownWorkerError` | `pool.take(workerId)`, `pool.complete()`, `pool.fail()` (`src/worker-pool.js`) | the pool has no worker with `workerId`. Carries `id` |
 | `JobNotHeldError` | `pool.complete(workerId, job)`, `pool.fail(workerId, job)` (`src/worker-pool.js`) | that worker does not hold that attempt of the job: it timed out, was already reported, is held by another worker or again by the same one, or was never taken. Carries `workerId`, `jobId` and `attempts` |

@@ -81,8 +81,8 @@ const QUEUE_CSV_HEADER = ['id', 'priority', 'state', 'attempts'];
  *   safe integer, default 3); `log`: a job log from createJobLog() that gets
  *   one entry per successful add, next, complete and fail, recorded after the
  *   queue has changed (omit it to record nothing). An error thrown by the
- *   log's `record` is caught and ignored: that entry is lost, the queue call
- *   still succeeds
+ *   log's `record` is caught and ignored: the entry may be missing, the queue
+ *   call still succeeds
  * @returns {RenderQueue} a frozen object; every job it returns is a copy
  * @throws {TypeError} if `options` is given but is not an object, or `log` is
  *   given but has no `record` function

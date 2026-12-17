@@ -43,8 +43,11 @@ export class JobNotHeldError extends Error {
 /**
  * Creates a pool of workers on top of a render queue. A job held for MORE
  * than `timeoutMs` counts as failed: the pool reports it with queue.fail(),
- * which decides whether it waits again. take(), complete() and fail() handle
- * time-outs first; to handle them without other calls, run expire() regularly.
+ * which decides whether it waits again. take(), complete() and fail() reject
+ * an invalid argument or unknown worker before anything happens; a valid call
+ * handles time-outs first. To handle them without other calls, run expire()
+ * regularly. A pool call made while another is running (from a log's
+ * `record`) throws Error "the pool is busy".
  * Once a queue has a pool, its jobs are taken (queue.next()) and reported
  * (queue.complete(), queue.fail()) only through the pool; the pool keeps its
  * holdings right only for jobs that go through it.
@@ -65,6 +68,27 @@ export function createWorkerPool(options) {
   }
   assertPositiveInteger(timeoutMs, 'timeoutMs');
   assertOptional(now, 'function', 'now');
+
+  /** True while take, complete, fail or expire runs. */
+  let busy = false;
+
+  /**
+   * Wraps a pool operation so that it cannot run inside another one.
+   * @param {string} name
+   * @param {Function} operation
+   * @returns {Function}
+   */
+  function guarded(name, operation) {
+    return (...args) => {
+      if (busy) throw new Error(`the pool is busy: ${name}() was called during another pool call`);
+      busy = true;
+      try {
+        return operation(...args);
+      } finally {
+        busy = false;
+      }
+    };
+  }
 
   /** Limit of each worker, by id. */
   const workers = new Map();
@@ -131,6 +155,7 @@ export function createWorkerPool(options) {
    * @param {string} workerId
    * @returns {object | null} a copy of the job, or null when nothing waits or
    *   the worker already holds `limit` jobs
+   * @throws {RangeError} if the clock value is not a non-negative safe integer
    */
   function take(workerId) {
     assertWorker(workerId);
@@ -157,6 +182,7 @@ export function createWorkerPool(options) {
     assertObject(job, 'job');
     const { id, attempts } = job;
     assertNonEmptyString(id, 'job.id');
+    assertPositiveInteger(attempts, 'job.attempts');
     expireAt(clock());
     const held = holdings.find((h) => h.workerId === workerId && h.id === id && h.attempts === attempts);
     if (held === undefined) throw new JobNotHeldError(workerId, id, attempts);
@@ -166,23 +192,24 @@ export function createWorkerPool(options) {
 
   return Object.freeze({
     addWorker,
-    take,
+    take: guarded('take', take),
     /**
      * Reports a held job done. Time-outs are handled first.
-     * @throws {TypeError|UnknownWorkerError|JobNotHeldError} for an unknown worker or a
-     *   job this worker does not hold at that attempt (late, repeated or never taken)
+     * @throws {TypeError|RangeError|UnknownWorkerError|JobNotHeldError} for an invalid
+     *   argument or clock value, an unknown worker, or a job this worker does not hold at
+     *   that attempt (late, repeated or never taken)
      */
-    complete: (workerId, job) => finish(workerId, job, 'complete'),
+    complete: guarded('complete', (workerId, job) => finish(workerId, job, 'complete')),
     /**
      * Reports a held job failed; queue.fail() decides if it waits again. Time-outs first.
-     * @throws {TypeError|UnknownWorkerError|JobNotHeldError} as complete()
+     * @throws {TypeError|RangeError|UnknownWorkerError|JobNotHeldError} as complete()
      */
-    fail: (workerId, job) => finish(workerId, job, 'fail'),
+    fail: guarded('fail', (workerId, job) => finish(workerId, job, 'fail')),
     /**
      * Fails every job held for more than `timeoutMs`, oldest first.
      * @returns {object[]} copies of the jobs as the queue now has them
      * @throws {RangeError} if the clock value is not a non-negative safe integer
      */
-    expire: () => expireAt(clock()),
+    expire: guarded('expire', () => expireAt(clock())),
   });
 }
