@@ -1,18 +1,19 @@
 // Render orders: a customer pays the price from a wallet, the job goes into a
-// render queue, and the points come back when the job finally fails.
+// render queue, and the points come back when the job finally fails or the
+// order is cancelled before it starts.
 
 import { formatCsv } from './csv.js';
 import { renderPrice } from './pricing.js';
 import { createRenderQueue } from './render-queue.js';
 import { assertObject, assertOptionalJobLog, assertPositiveInteger } from './validate.js';
-import { findRefund, refund, spend } from './wallet.js';
+import { findRefund, refund, RefundError, spend } from './wallet.js';
 
 /**
  * @typedef {{ number: number, jobId: string, price: number,
- *   state: 'waiting' | 'running' | 'done' | 'failed', refunded: number, ledgerIndex: number }} Order
+ *   state: 'waiting' | 'running' | 'done' | 'failed' | 'cancelled', refunded: number, ledgerIndex: number }} Order
  */
 
-/** Thrown by get() when there is no order with the number. */
+/** Thrown by get() and cancel() when there is no order with the number. */
 export class UnknownOrderError extends Error {
   /** @param {number} number the order number that was asked for */
   constructor(number) {
@@ -22,11 +23,27 @@ export class UnknownOrderError extends Error {
   }
 }
 
+/** Thrown by cancel() when the order is not waiting: running, done, failed or cancelled. */
+export class OrderNotWaitingError extends Error {
+  /**
+   * @param {number} number the order's number
+   * @param {string} state the order's current state
+   */
+  constructor(number, state) {
+    super(`order ${number} is ${state}, not waiting`);
+    this.name = 'OrderNotWaitingError';
+    this.number = number;
+    this.state = state;
+  }
+}
+
 /** Columns written by toCsv(). */
 const ORDERS_CSV_HEADER = ['number', 'price', 'state', 'refunded'];
 
 /** Order state after each kind of job log entry. */
-const STATE_AFTER = { added: 'waiting', started: 'running', completed: 'done', retried: 'waiting', failed: 'failed' };
+const STATE_AFTER = {
+  added: 'waiting', started: 'running', completed: 'done', retried: 'waiting', failed: 'failed', cancelled: 'cancelled',
+};
 
 /**
  * Creates an order desk with a render queue of its own. The queue reports to
@@ -41,9 +58,9 @@ const STATE_AFTER = { added: 'waiting', started: 'running', completed: 'done', r
  * @param {{ maxAttempts?: number, log?: { record: Function } }} [options]
  *   `maxAttempts` as in createRenderQueue(); `log` gets every entry after the
  *   desk has handled it, and anything it throws is ignored
- * @returns {{ place: Function, get: Function, toCsv: Function, queue: object }} a frozen object.
+ * @returns {{ place: Function, get: Function, cancel: Function, toCsv: Function, queue: object }} a frozen object.
  *   `toCsv()` exports the orders; `queue.toCsv()` stays the queue's export of its jobs.
- *   `queue` has the queue's next, complete, fail, stats and toCsv, but no add.
+ *   `queue` has the queue's next, complete, fail, stats and toCsv, but no add and no cancel.
  * @throws {TypeError} if `options` is given but is not an object, or `log` is
  *   given but is not a job log
  * @throws {RangeError} if `maxAttempts` is not a positive safe integer
@@ -126,6 +143,35 @@ export function createRenderOrders(options = {}) {
   }
 
   /**
+   * Cancels an order that has not started: one that is waiting, also for a
+   * retry. Refunds the order's spend with refund() first, then takes the job
+   * out of the queue with its cancel(); the caller's log hears of it after
+   * both. A spend already refunded by hand is not paid a second time. Any
+   * other refund failure (such as a balance that would exceed
+   * Number.MAX_SAFE_INTEGER) is passed on with nothing changed, so the cancel
+   * can be tried again.
+   * @param {number} number
+   * @returns {Order} a copy, now cancelled
+   * @throws {RangeError} if `number` is not a positive safe integer, or the
+   *   refund would take the balance past Number.MAX_SAFE_INTEGER
+   * @throws {UnknownOrderError} if there is no order with this number
+   * @throws {OrderNotWaitingError} if the order is running, done, failed or cancelled
+   */
+  function cancel(number) {
+    assertPositiveInteger(number, 'number');
+    const order = orders.get(number);
+    if (order === undefined) throw new UnknownOrderError(number);
+    if (order.state !== 'waiting') throw new OrderNotWaitingError(number, order.state);
+    try {
+      refund(order.wallet, order.ledgerIndex, `refund of cancelled render order ${number}`);
+    } catch (error) {
+      if (!(error instanceof RefundError && error.code === 'ALREADY_REFUNDED')) throw error;
+    }
+    queue.cancel(order.jobId);
+    return toOrder(order);
+  }
+
+  /**
    * Exports the orders as RFC 4180 CSV: the header `number,price,state,refunded`,
    * then one row per order in the order they were placed, with the values
    * get() shows now; CRLF between rows, none at the end. Reads only.
@@ -137,5 +183,5 @@ export function createRenderOrders(options = {}) {
   }
 
   const { next, complete, fail, stats } = queue;
-  return Object.freeze({ place, get, toCsv, queue: Object.freeze({ next, complete, fail, stats, toCsv: queue.toCsv }) });
+  return Object.freeze({ place, get, cancel, toCsv, queue: Object.freeze({ next, complete, fail, stats, toCsv: queue.toCsv }) });
 }

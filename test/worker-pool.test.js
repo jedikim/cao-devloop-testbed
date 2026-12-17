@@ -33,7 +33,7 @@ test('workers take jobs up to their limit; a finished or failed job frees its pl
   assert.equal(pool.take('w1'), null); // place free, but nothing waits
   assert.equal(pool.fail('w1', b).state, 'waiting');
   assert.deepEqual(pool.take('w1'), { id: 'b', priority: 0, state: 'running', attempts: 2 });
-  assert.deepEqual(queue.stats(), { waiting: 0, running: 2, done: 1, failed: 0 });
+  assert.deepEqual(queue.stats(), { waiting: 0, running: 2, done: 1, failed: 0, cancelled: 0 });
 });
 
 test('a report at exactly timeoutMs counts; one millisecond later the job has timed out', () => {
@@ -62,7 +62,7 @@ test('expire fails several jobs at once, oldest first, through queue.fail()', ()
   assert.throws(() => pool.complete('w1', a2), notHeld); // late report after the final failure
   assert.deepEqual(log.entries({ kind: 'retried' }).map((e) => e.id), ['a', 'b']);
   assert.deepEqual(log.entries({ kind: 'failed' }), [{ kind: 'failed', id: 'a', attempts: 2 }]);
-  assert.deepEqual(queue.stats(), { waiting: 1, running: 0, done: 0, failed: 1 });
+  assert.deepEqual(queue.stats(), { waiting: 1, running: 0, done: 0, failed: 1, cancelled: 0 });
   assert.equal(pool.take('w2').id, 'b'); // the place of the timed-out job is free
 });
 
@@ -71,7 +71,7 @@ test('late, repeated and foreign reports are rejected and leave the new attempt 
   const a = pool.take('w1');
   clock.time += 101;
   assert.throws(() => pool.complete('w1', a), notHeld); // timed out: a waits again
-  assert.deepEqual(queue.stats(), { waiting: 1, running: 0, done: 0, failed: 0 });
+  assert.deepEqual(queue.stats(), { waiting: 1, running: 0, done: 0, failed: 0, cancelled: 0 });
   const again = pool.take('w1'); // the same worker takes a again
   assert.deepEqual([again.id, again.attempts], ['a', 2]);
   assert.throws(() => pool.fail('w1', a), notHeld); // attempt 1 is gone
@@ -85,14 +85,14 @@ test('late, repeated and foreign reports are rejected and leave the new attempt 
   pool.expire();
   const b2 = pool.take('w1'); // another worker holds b now
   assert.throws(() => pool.fail('w2', b), notHeld);
-  assert.deepEqual(queue.stats(), { waiting: 0, running: 1, done: 1, failed: 0 });
+  assert.deepEqual(queue.stats(), { waiting: 0, running: 1, done: 1, failed: 0, cancelled: 0 });
   assert.equal(pool.complete('w1', b2).state, 'done');
 });
 
 test('changing a returned job does not change the holding; the pool is frozen, the queue unchanged', () => {
   const { pool, clock, queue } = setup();
   assert.ok(Object.isFrozen(pool));
-  assert.deepEqual(Object.keys(queue).sort(), ['add', 'complete', 'fail', 'next', 'stats', 'toCsv']);
+  assert.deepEqual(Object.keys(queue).sort(), ['add', 'cancel', 'complete', 'fail', 'next', 'stats', 'toCsv']);
   const a = pool.take('w1');
   const copy = { ...a };
   a.attempts = 9;
@@ -171,7 +171,7 @@ test('when one expired job was reported directly to the queue, the next expire()
   clock.time += 101;
   assert.throws(() => pool.expire(), { name: 'JobNotRunningError' });
   assert.deepEqual(pool.expire().map((job) => [job.id, job.state]), [['b', 'waiting'], ['c', 'waiting']]);
-  assert.deepEqual(queue.stats(), { waiting: 2, running: 0, done: 1, failed: 0 });
+  assert.deepEqual(queue.stats(), { waiting: 2, running: 0, done: 1, failed: 0, cancelled: 0 });
   assert.deepEqual(pool.expire(), []);
 });
 
@@ -187,7 +187,7 @@ test('after a direct queue.fail(), a new take by another worker makes the old ho
   for (const report of ['complete', 'fail']) {
     const { pool, queue, old, current } = scenario();
     assert.throws(() => pool[report]('w1', old), notHeld, report);
-    assert.deepEqual(queue.stats(), { waiting: 0, running: 1, done: 0, failed: 0 });
+    assert.deepEqual(queue.stats(), { waiting: 0, running: 1, done: 0, failed: 0, cancelled: 0 });
     assert.equal(pool.complete('w2', current).state, 'done');
   }
   const { pool, clock, old, current } = scenario();
@@ -241,7 +241,7 @@ test('a take from inside a log record during take is refused, so only one job st
   hooks.record = (entry) => entry.kind === 'started' && pool.take('w1');
   const a = pool.take('w1');
   hooks.record = () => {};
-  assert.deepEqual([hooks.errors, queue.stats()], [[busy], { waiting: 1, running: 1, done: 0, failed: 0 }]);
+  assert.deepEqual([hooks.errors, queue.stats()], [[busy], { waiting: 1, running: 1, done: 0, failed: 0, cancelled: 0 }]);
   assert.equal(pool.take('w1'), null);
   assert.equal(pool.complete('w1', a).state, 'done');
   assert.equal(pool.take('w1').id, 'b');
@@ -262,4 +262,23 @@ test('a take from inside a log record during expire cannot start an attempt that
   const b = pool.take('w1');
   assert.deepEqual([b.id, b.attempts], ['b', 2]);
   assert.equal(pool.complete('w1', b).state, 'done');
+});
+
+test('a held job, also overdue, cannot be cancelled; once failed back to waiting and cancelled, it is never handed out', () => {
+  const { pool, clock, queue, log } = setup({ maxAttempts: 3, ids: ['a', 'b'] });
+  const a = pool.take('w2');
+  clock.time += 500; // overdue, not yet expired
+  assert.throws(() => queue.cancel('a'), { name: 'JobNotWaitingError', state: 'running' });
+  assert.deepEqual(pool.expire().map((j) => [j.id, j.state]), [['a', 'waiting']]);
+  assert.deepEqual(queue.cancel('a'), { id: 'a', priority: 0, state: 'cancelled', attempts: 1 });
+  assert.throws(() => pool.complete('w2', a), notHeld);
+  assert.throws(() => pool.fail('w2', a), notHeld);
+  const b = pool.take('w1');
+  assert.equal(b.id, 'b');
+  pool.fail('w1', b); // b back to waiting
+  queue.cancel('b');
+  assert.equal(pool.take('w1'), null);
+  assert.equal(pool.take('w2'), null);
+  assert.deepEqual(queue.stats(), { waiting: 0, running: 0, done: 0, failed: 0, cancelled: 2 });
+  assert.deepEqual(log.entries({ kind: 'cancelled' }).map((e) => `${e.id} ${e.attempts}`), ['a 1', 'b 1']);
 });

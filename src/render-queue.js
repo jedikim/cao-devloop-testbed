@@ -6,15 +6,16 @@ import {
 } from './validate.js';
 
 /**
- * @typedef {'waiting' | 'running' | 'done' | 'failed'} JobState
+ * @typedef {'waiting' | 'running' | 'done' | 'failed' | 'cancelled'} JobState
  * @typedef {{ id: string, priority: number, state: JobState, attempts: number }} Job
  *   `attempts` counts how many times the job has been started.
- * @typedef {{ waiting: number, running: number, done: number, failed: number }} QueueStats
+ * @typedef {{ waiting: number, running: number, done: number, failed: number, cancelled: number }} QueueStats
  * @typedef {{
  *   add: (job: { id: string, priority?: number }) => Job,
  *   next: () => Job | null,
  *   complete: (id: string) => Job,
  *   fail: (id: string) => Job,
+ *   cancel: (id: string) => Job,
  *   stats: () => QueueStats,
  *   toCsv: () => string,
  * }} RenderQueue
@@ -35,7 +36,7 @@ export class DuplicateJobError extends Error {
 }
 
 /**
- * Thrown by complete() and fail() when the queue knows no job with the id.
+ * Thrown by complete(), fail() and cancel() when the queue knows no job with the id.
  */
 export class UnknownJobError extends Error {
   /**
@@ -65,6 +66,22 @@ export class JobNotRunningError extends Error {
 }
 
 /**
+ * Thrown by cancel() when the job is not waiting.
+ */
+export class JobNotWaitingError extends Error {
+  /**
+   * @param {string} id the job's id
+   * @param {JobState} state the job's current state
+   */
+  constructor(id, state) {
+    super(`job ${JSON.stringify(id)} is ${state}, not waiting`);
+    this.name = 'JobNotWaitingError';
+    this.id = id;
+    this.state = state;
+  }
+}
+
+/**
  * Returns a copy of an internal job record that callers may keep or change.
  * @param {{ id: string, priority: number, state: JobState, attempts: number }} record
  * @returns {Job}
@@ -81,7 +98,7 @@ const QUEUE_CSV_HEADER = ['id', 'priority', 'state', 'attempts'];
  * @param {{ maxAttempts?: number, log?: { record: Function } }} [options]
  *   `maxAttempts`: the total number of times a job may be started (a positive
  *   safe integer, default 3); `log`: a job log from createJobLog() that gets
- *   one entry per successful add, next, complete and fail, recorded after the
+ *   one entry per successful add, next, complete, fail and cancel, recorded after the
  *   queue has changed (omit it to record nothing). An error thrown by the
  *   log's `record` is caught and ignored: the entry may be missing, the queue
  *   call still succeeds
@@ -164,6 +181,19 @@ export function createRenderQueue(options = {}) {
   }
 
   /**
+   * Returns the internal record of a known job.
+   * @param {unknown} id
+   * @throws {TypeError} if `id` is not a non-empty string
+   * @throws {UnknownJobError} if the queue knows no job with this id
+   */
+  function knownRecord(id) {
+    assertNonEmptyString(id, 'id');
+    const record = jobs.get(id);
+    if (record === undefined) throw new UnknownJobError(id);
+    return record;
+  }
+
+  /**
    * Returns the internal record of a running job.
    * @param {unknown} id
    * @throws {TypeError} if `id` is not a non-empty string
@@ -171,11 +201,27 @@ export function createRenderQueue(options = {}) {
    * @throws {JobNotRunningError} if the job is not running
    */
   function runningRecord(id) {
-    assertNonEmptyString(id, 'id');
-    const record = jobs.get(id);
-    if (record === undefined) throw new UnknownJobError(id);
+    const record = knownRecord(id);
     if (record.state !== 'running') throw new JobNotRunningError(id, record.state);
     return record;
+  }
+
+  /**
+   * Takes a waiting job out of the queue: it becomes cancelled, is never
+   * started again, and its id stays taken. A job held by a worker is running
+   * and cannot be cancelled.
+   * @param {string} id
+   * @returns {Job} a copy of the job, now cancelled, with its attempts as they were
+   * @throws {TypeError} if `id` is not a non-empty string
+   * @throws {UnknownJobError} if the queue knows no job with this id
+   * @throws {JobNotWaitingError} if the job is running, done, failed or cancelled
+   */
+  function cancel(id) {
+    const record = knownRecord(id);
+    if (record.state !== 'waiting') throw new JobNotWaitingError(id, record.state);
+    record.state = 'cancelled';
+    note('cancelled', record);
+    return toJob(record);
   }
 
   /**
@@ -233,10 +279,10 @@ export function createRenderQueue(options = {}) {
    * @returns {QueueStats} a new object on every call
    */
   function stats() {
-    const counts = { waiting: 0, running: 0, done: 0, failed: 0 };
+    const counts = { waiting: 0, running: 0, done: 0, failed: 0, cancelled: 0 };
     for (const record of jobs.values()) counts[record.state] += 1;
     return counts;
   }
 
-  return Object.freeze({ add, next, complete, fail, stats, toCsv });
+  return Object.freeze({ add, next, complete, fail, cancel, stats, toCsv });
 }

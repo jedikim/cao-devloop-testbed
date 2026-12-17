@@ -31,7 +31,10 @@ and at least 50 points.
 
 Jobs run highest priority first; equal priorities run in the order they entered the queue. A
 failed job is retried at the end of its own priority until it has been started `maxAttempts`
-times. `toCsv()` lists every job in the order it was first added, for opening in a spreadsheet.
+times. `cancel(id)` takes a waiting job (also one waiting for a retry) out of the queue: its state
+becomes `cancelled`, it is never started again and its id stays taken; a running, done, failed or
+cancelled job cannot be cancelled. `toCsv()` lists every job in the order it was first added, for
+opening in a spreadsheet.
 Each `// →` comment is what that `console.log` prints (`test/readme.test.js` runs this
 example and checks every one).
 
@@ -42,6 +45,8 @@ const queue = createRenderQueue({ maxAttempts: 2 });
 queue.add({ id: 'trailer', priority: 1 });
 queue.add({ id: 'teaser', priority: 1 });
 queue.add({ id: 'final-cut', priority: 5 });
+queue.add({ id: 'promo', priority: 3 });
+console.log(queue.cancel('promo')); // → { id: 'promo', priority: 3, state: 'cancelled', attempts: 0 }
 
 console.log(queue.next().id); // → final-cut
 queue.complete('final-cut');
@@ -55,13 +60,14 @@ queue.complete('teaser');
 console.log(queue.next()); // → { id: 'trailer', priority: 1, state: 'running', attempts: 2 }
 queue.complete('trailer');
 
-console.log(queue.stats()); // → { waiting: 0, running: 0, done: 3, failed: 0 }
-console.log(JSON.stringify(queue.toCsv())); // → "id,priority,state,attempts\r\ntrailer,1,done,2\r\nteaser,1,done,1\r\nfinal-cut,5,done,1"
+console.log(queue.stats()); // → { waiting: 0, running: 0, done: 3, failed: 0, cancelled: 1 }
+console.log(JSON.stringify(queue.toCsv())); // → "id,priority,state,attempts\r\ntrailer,1,done,2\r\nteaser,1,done,1\r\nfinal-cut,5,done,1\r\npromo,3,cancelled,0"
 ```
 
 To keep a history of the queue, create it with a log: `const log = createJobLog({ maxEntries: 1000 })`,
-then `createRenderQueue({ log })`. Every successful `add`, `next`, `complete` and `fail` adds one
-`{ kind, id, attempts }` entry (`added`, `started`, `completed`, `retried` or `failed`), and
+then `createRenderQueue({ log })`. Every successful `add`, `next`, `complete`, `fail` and `cancel` adds
+one `{ kind, id, attempts }` entry (`added`, `started`, `completed`, `retried`, `failed` or
+`cancelled`), and
 `log.entries({ id, kind })` returns the matching ones, oldest first.
 
 Several workers can share one queue through a pool: `createWorkerPool({ queue, timeoutMs })`, then
@@ -70,6 +76,8 @@ Several workers can share one queue through a pool: `createWorkerPool({ queue, t
 given with `pool.complete(workerId, job)` or `pool.fail(workerId, job)`. Once a queue has a pool,
 its jobs are taken and reported only through the pool, never with `queue.next()`, `queue.complete()`
 or `queue.fail()` directly.
+A job a worker holds is `running` to the queue, also when it is overdue, so it cannot be cancelled
+until the pool's `fail` or `expire` has put it back to waiting; a cancelled job is never handed out.
 A job held for more than `timeoutMs` milliseconds is failed through `queue.fail()`, which decides
 whether it waits again; a late report of it is rejected. A call with an invalid argument or an
 unknown worker is rejected before anything happens; a valid `take`, `complete` or `fail` handles
@@ -85,6 +93,11 @@ paid a second time. If the refund cannot be made (the balance would pass `Number
 the order stays `failed` with `refunded` 0 until the wallet has room and somebody refunds it by hand
 at `ledgerIndex`. `refunded` is read from the wallet,
 so it shows the price in both cases, and 0 until a refund is made.
+`orders.cancel(number)` cancels an order that has not started (`waiting`, also for a retry): it
+refunds the price to the wallet that paid, then takes the job out of the queue with its `cancel`,
+and the order's state becomes `cancelled`. A spend already refunded by hand is not paid a second
+time. If the refund cannot be made, the error is passed on and nothing changes, so the cancel can be
+tried again. `orders.queue` has no `cancel`: cancel through the orders.
 
 ## Errors
 
@@ -105,7 +118,7 @@ the `filter` and its `id` and `kind`). Functions that take a wallet expect one m
 | `TypeError` | `charge()`, `spend()`, `refund()` | `memo` is neither a string nor omitted |
 | `TypeError` | `createRenderQueue(options)` | `options` is given but is not an object |
 | `TypeError` | `queue.add(job)` | `job` is not an object, or `job.id` is not a non-empty string |
-| `TypeError` | `queue.complete(id)`, `queue.fail(id)` | `id` is not a non-empty string |
+| `TypeError` | `queue.complete(id)`, `queue.fail(id)`, `queue.cancel(id)` | `id` is not a non-empty string |
 | `TypeError` | `createRenderQueue(options)` | `options.log` is given but is not a job log (has no `record` function) |
 | `TypeError` | `createJobLog(options)` | `options` is given but is not an object |
 | `TypeError` | `log.entries(filter)` | `filter` is given but is not an object, or `filter.id` is given but is not a non-empty string |
@@ -126,25 +139,28 @@ the `filter` and its `id` and `kind`). Functions that take a wallet expect one m
 | `RangeError` | `createRenderQueue(options)` | `options.maxAttempts` is not a positive safe integer |
 | `RangeError` | `queue.add(job)` | `job.priority` is not a safe integer |
 | `RangeError` | `createJobLog(options)` | `options.maxEntries` is given but is not a positive safe integer |
-| `RangeError` | `log.entries(filter)` | `filter.kind` is given but is not `added`, `started`, `completed`, `retried` or `failed` |
-| `RangeError` | `log.record(entry)` | `entry.kind` is not one of those five, or `entry.attempts` is not a non-negative safe integer |
+| `RangeError` | `log.entries(filter)` | `filter.kind` is given but is not `added`, `started`, `completed`, `retried`, `failed` or `cancelled` |
+| `RangeError` | `log.record(entry)` | `entry.kind` is not one of those six, or `entry.attempts` is not a non-negative safe integer |
 | `RangeError` | `createWorkerPool(options)` | `options.timeoutMs` is not a positive safe integer |
 | `RangeError` | `pool.addWorker(worker)` | `worker.limit` is not a positive safe integer |
 | `RangeError` | `pool.complete(workerId, job)`, `pool.fail(workerId, job)` | `job.attempts` is not a positive safe integer |
 | `RangeError` | `pool.take()`, `pool.complete()`, `pool.fail()`, `pool.expire()` | the clock (`now`, default `Date.now`) returns something other than a non-negative safe integer |
 | `RangeError` | `createRenderOrders(options)` | `options.maxAttempts` is not a positive safe integer |
-| `RangeError` | `orders.get(number)` | `number` is not a positive safe integer |
+| `RangeError` | `orders.get(number)`, `orders.cancel(number)` | `number` is not a positive safe integer |
+| `RangeError` | `orders.cancel(number)` | the refund would take the wallet's balance past `Number.MAX_SAFE_INTEGER`; nothing changes. `cancel` passes on every error of `refund()` except `ALREADY_REFUNDED` |
 | `RangeError` | `renderPrice(job)` | `job.seconds` is not a positive safe integer, `job.resolution` is not `'720p'`, `'1080p'` or `'4k'` (other names such as `toString` included), or the price would exceed `Number.MAX_SAFE_INTEGER` |
 | `SpendLimitError` | `spend()` (`src/wallet.js`) | `amount` is above the wallet's spend limit: its own, or `DEFAULT_SPEND_LIMIT` (10000). Carries `limit` and `requested`. Checked before the balance |
 | `InsufficientPointsError` | `spend()` (`src/wallet.js`) | `amount` is above the balance. Carries `available` and `requested` |
 | `RefundError` | `refund()` (`src/wallet.js`) | `code: 'NOT_A_SPEND'`: the entry at `index` is a charge or a refund. `code: 'ALREADY_REFUNDED'`: that spend was refunded before. Carries `code` and `index` |
 | `DuplicateJobError` | `queue.add(job)` (`src/render-queue.js`) | the queue already knows `job.id`, whatever the job's state. Carries `id` |
-| `UnknownJobError` | `queue.complete(id)`, `queue.fail(id)` (`src/render-queue.js`) | the queue knows no job with `id`. Carries `id` |
-| `JobNotRunningError` | `queue.complete(id)`, `queue.fail(id)` (`src/render-queue.js`) | the job is waiting, done or failed. Carries `id` and `state`. Also from a pool call after a held job was reported to the queue directly |
+| `UnknownJobError` | `queue.complete(id)`, `queue.fail(id)`, `queue.cancel(id)` (`src/render-queue.js`) | the queue knows no job with `id`. Carries `id` |
+| `JobNotRunningError` | `queue.complete(id)`, `queue.fail(id)` (`src/render-queue.js`) | the job is waiting, done, failed or cancelled. Carries `id` and `state`. Also from a pool call after a held job was reported to the queue directly |
+| `JobNotWaitingError` | `queue.cancel(id)` (`src/render-queue.js`) | the job is running (also held by a worker and overdue), done, failed or already cancelled. Carries `id` and `state` |
 | `DuplicateWorkerError` | `pool.addWorker(worker)` (`src/worker-pool.js`) | the pool already has a worker with `worker.id`. Carries `id` |
 | `UnknownWorkerError` | `pool.take(workerId)`, `pool.complete()`, `pool.fail()` (`src/worker-pool.js`) | the pool has no worker with `workerId`. Carries `id` |
 | `JobNotHeldError` | `pool.complete(workerId, job)`, `pool.fail(workerId, job)` (`src/worker-pool.js`) | that worker does not hold that attempt of the job: it timed out, was already reported, is held by another worker or again by the same one, or was never taken. Carries `workerId`, `jobId` and `attempts` |
-| `UnknownOrderError` | `orders.get(number)` (`src/render-orders.js`) | there is no order with `number`. Carries `number` |
+| `UnknownOrderError` | `orders.get(number)`, `orders.cancel(number)` (`src/render-orders.js`) | there is no order with `number`. Carries `number` |
+| `OrderNotWaitingError` | `orders.cancel(number)` (`src/render-orders.js`) | the order is running, done, failed or already cancelled. Checked before the wallet is touched. Carries `number` and `state` |
 
 ## Checks
 

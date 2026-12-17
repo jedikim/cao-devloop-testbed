@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRenderOrders, UnknownOrderError } from '../src/render-orders.js';
+import { createRenderOrders, OrderNotWaitingError, UnknownOrderError } from '../src/render-orders.js';
 import { createJobLog } from '../src/job-log.js';
 import { createWorkerPool } from '../src/worker-pool.js';
 import { charge, createWallet, findRefund, history, refund, spend, balanceOf } from '../src/wallet.js';
@@ -193,4 +193,125 @@ test('findRefund returns a copy of the refund entry of a spend, or undefined', (
   assert.deepEqual(found, { type: 'refund', amount: 30, balance: 100, memo: 'back', refundOf: 0 });
   found.amount = 1;
   assert.deepEqual([history(wallet)[1].amount, findRefund(wallet, 0).amount], [30, 30]);
+});
+
+/** Everything a cancel could change: the wallets, the orders, the queue and the log. */
+const snapshot = (orders, log, ...wallets) => JSON.stringify([wallets, orders.toCsv(), orders.queue.toCsv(), orders.queue.stats(), log.entries()]);
+
+test('cancel refunds a waiting order once, also one waiting for a retry, and takes its job out of the queue', () => {
+  const log = createJobLog();
+  const orders = createRenderOrders({ maxAttempts: 3, log });
+  const wallet = createWallet(1000);
+  const other = createWallet(500);
+  orders.place({ wallet: other, ...short }); // 1, price 50
+  charge(wallet, 9);
+  orders.place({ wallet, seconds: 50, resolution: '720p' }); // 2, price 100, ledger 1
+  orders.place({ wallet, seconds: 30, resolution: '720p', rush: true }); // 3, price 90, ledger 2
+  failNext(orders, 1); // order 3 waits for a retry
+  assert.deepEqual(orders.cancel(2), { number: 2, jobId: 'order-2', price: 100, state: 'cancelled', refunded: 100, ledgerIndex: 1 });
+  assert.deepEqual(orders.cancel(3), { number: 3, jobId: 'order-3', price: 90, state: 'cancelled', refunded: 90, ledgerIndex: 2 });
+  assert.deepEqual(history(wallet).slice(3).map((e) => [e.type, e.amount, e.refundOf]), [['refund', 100, 1], ['refund', 90, 2]]);
+  assert.deepEqual([balanceOf(wallet), balanceOf(other)], [1009, 450]);
+  const before = snapshot(orders, log, wallet, other);
+  assert.throws(() => orders.cancel(2), (e) => e instanceof OrderNotWaitingError && e.name === 'OrderNotWaitingError'
+    && e.number === 2 && e.state === 'cancelled' && e.message === 'order 2 is cancelled, not waiting');
+  assert.equal(snapshot(orders, log, wallet, other), before);
+  assert.deepEqual(log.entries({ kind: 'cancelled' }).map((e) => `${e.id} ${e.attempts}`), ['order-2 0', 'order-3 1']);
+  assert.deepEqual(orders.queue.stats(), { waiting: 1, running: 0, done: 0, failed: 0, cancelled: 2 });
+  assert.equal(orders.queue.next().id, 'order-1');
+  assert.equal(orders.queue.next(), null);
+  assert.equal(orders.toCsv(), ['number,price,state,refunded', '1,50,running,0', '2,100,cancelled,100', '3,90,cancelled,90'].join('\r\n'));
+  assert.deepEqual(orders.queue.toCsv().split('\r\n').slice(1), ['order-1,0,running,1', 'order-2,0,cancelled,0', 'order-3,1,cancelled,1']);
+});
+
+test('cancel refuses a running, done or failed order before the wallet is touched; nothing changes', () => {
+  const log = createJobLog();
+  const orders = createRenderOrders({ maxAttempts: 1, log });
+  const wallet = createWallet(500, { spendLimit: Number.MAX_SAFE_INTEGER });
+  for (let i = 0; i < 4; i += 1) orders.place({ wallet, ...short });
+  orders.queue.complete(orders.queue.next().id); // 1 done
+  failNext(orders, 1); // 2 failed, refunded
+  orders.queue.next(); // 3 running
+  charge(wallet, Number.MAX_SAFE_INTEGER - balanceOf(wallet)); // a refund now would overflow
+  const before = snapshot(orders, log, wallet);
+  for (const [number, state] of [[1, 'done'], [2, 'failed'], [3, 'running']]) {
+    assert.throws(() => orders.cancel(number), (e) => e instanceof OrderNotWaitingError && e.number === number && e.state === state, state);
+  }
+  assert.throws(() => orders.cancel(9), (e) => e instanceof UnknownOrderError && e.number === 9);
+  rejectsAll([[(n) => orders.cancel(n), [0, 1.5, '4', undefined, 99.5], 'RangeError', 'number must be a positive safe integer']]);
+  assert.equal(snapshot(orders, log, wallet), before);
+  assert.deepEqual(Object.keys(orders.queue).sort(), ['complete', 'fail', 'next', 'stats', 'toCsv']);
+});
+
+test('cancel refunds, then cancels the job, and only then the caller log hears of it, with the state already set', () => {
+  const seen = [];
+  const wallet = createWallet(300);
+  const orders = createRenderOrders({
+    log: {
+      record(entry) {
+        if (entry.kind !== 'cancelled') return;
+        const order = orders.get(1);
+        seen.push([order.state, order.refunded, balanceOf(wallet), orders.queue.stats().cancelled, orders.queue.toCsv().split('\r\n')[1]]);
+        throw new Error('log down');
+      },
+    },
+  });
+  orders.place({ wallet, seconds: 40, resolution: '720p' }); // price 80
+  assert.equal(orders.cancel(1).state, 'cancelled');
+  assert.deepEqual(seen, [['cancelled', 80, 300, 1, 'order-1,0,cancelled,0']]);
+  assert.equal(history(wallet).filter((e) => e.type === 'refund').length, 1);
+});
+
+test('a refund that would overflow is passed on and changes nothing; the cancel works once there is room', () => {
+  const MAX = Number.MAX_SAFE_INTEGER;
+  const log = createJobLog();
+  const orders = createRenderOrders({ log });
+  const full = createWallet(100, { spendLimit: MAX });
+  orders.place({ wallet: full, ...short }); // 1, price 50
+  orders.place({ wallet: createWallet(100), ...short }); // 2, same priority, behind 1
+  charge(full, MAX - 60);
+  const before = snapshot(orders, log, full);
+  assert.throws(() => orders.cancel(1), { name: 'RangeError', message: 'balance would exceed Number.MAX_SAFE_INTEGER' });
+  assert.equal(snapshot(orders, log, full), before);
+  assert.deepEqual([orders.get(1).state, orders.get(1).refunded], ['waiting', 0]);
+  spend(full, 77);
+  assert.deepEqual([orders.cancel(1).state, orders.get(1).refunded, balanceOf(full)], ['cancelled', 50, MAX - 37]);
+  assert.equal(orders.queue.next().id, 'order-2');
+});
+
+test('a spend refunded by hand is not paid again on cancel; any other refund failure is passed on with nothing changed', () => {
+  const log = createJobLog();
+  const orders = createRenderOrders({ log });
+  const wallet = createWallet(400);
+  orders.place({ wallet, ...short }); // 1, ledger 0
+  orders.place({ wallet, seconds: 35, resolution: '720p' }); // 2, price 70, ledger 1
+  refund(wallet, 0, 'by hand');
+  assert.deepEqual([orders.cancel(1).state, orders.get(1).refunded, balanceOf(wallet)], ['cancelled', 50, 330]);
+  assert.deepEqual(history(wallet).filter((e) => e.type === 'refund').map((e) => [e.refundOf, e.memo]), [[0, 'by hand']]);
+  wallet.ledger[1].type = 'charge'; // a wallet changed behind refund()'s back: NOT_A_SPEND
+  const before = snapshot(orders, log, wallet);
+  assert.throws(() => orders.cancel(2), { name: 'RefundError', code: 'NOT_A_SPEND', index: 1 });
+  assert.equal(snapshot(orders, log, wallet), before);
+  wallet.ledger[1].type = 'spend';
+  assert.equal(orders.cancel(2).refunded, 70);
+});
+
+test('an order a worker holds, also overdue, cannot be cancelled until the pool puts it back; then no worker gets it', () => {
+  const clock = { time: 0 };
+  const log = createJobLog();
+  const orders = createRenderOrders({ maxAttempts: 2, log });
+  const pool = createWorkerPool({ queue: orders.queue, timeoutMs: 10, now: () => clock.time });
+  pool.addWorker({ id: 'w', limit: 2 });
+  const wallet = createWallet(200);
+  orders.place({ wallet, ...short });
+  const job = pool.take('w');
+  clock.time = 50;
+  const before = snapshot(orders, log, wallet);
+  assert.throws(() => orders.cancel(1), { name: 'OrderNotWaitingError', state: 'running' });
+  assert.equal(snapshot(orders, log, wallet), before);
+  pool.expire(); // back to waiting for a retry
+  assert.deepEqual([orders.cancel(1).state, balanceOf(wallet)], ['cancelled', 200]);
+  assert.equal(pool.take('w'), null);
+  assert.throws(() => pool.complete('w', job), { name: 'JobNotHeldError' });
+  assert.deepEqual(log.entries({ id: 'order-1' }).map((e) => `${e.kind} ${e.attempts}`), ['added 0', 'started 1', 'retried 1', 'cancelled 1']);
 });
