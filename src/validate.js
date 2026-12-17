@@ -58,3 +58,14 @@ export function assertNonEmptyString(value, name) {
     throw new TypeError(`${name} must be a non-empty string`);
   }
 }
+
+/**
+ * Throws a TypeError unless `value` is undefined or a job log: an object with
+ * a `record` function.
+ * @param {unknown} value
+ */
+export function assertOptionalJobLog(value) {
+  if (value !== undefined && (value === null || typeof value.record !== 'function')) {
+    throw new TypeError('log must be a job log');
+  }
+}

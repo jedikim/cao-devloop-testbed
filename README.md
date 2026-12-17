@@ -18,10 +18,10 @@ What to look at:
 - **Check runs** `codex/build-test` and `fable/final-review` on each pull request.
 - **Reviews** by the kit's GitHub App: the conductor's approval or change request.
 
-The project itself has five small dependency-free features: a points wallet (`src/wallet.js`), a
+The project itself has six small dependency-free features: a points wallet (`src/wallet.js`), a
 render queue for video production jobs (`src/render-queue.js`), a job log for that queue
-(`src/job-log.js`), a worker pool on top of it (`src/worker-pool.js`), and render job prices
-(`src/pricing.js`). The wallet and the queue export CSV
+(`src/job-log.js`), a worker pool on top of it (`src/worker-pool.js`), render job prices
+(`src/pricing.js`), and render orders that tie them together (`src/render-orders.js`). The wallet, the queue and the orders export CSV
 through a shared helper (`src/csv.js`), and all of them share their argument checks
 (`src/validate.js`). `renderPrice({ seconds, resolution, rush })`
 charges 2, 3 or 6 points per second for 720p, 1080p or 4k, 1.5 times (rounded up) for a rush job,
@@ -75,6 +75,17 @@ whether it waits again; a late report of it is rejected. A call with an invalid 
 unknown worker is rejected before anything happens; a valid `take`, `complete` or `fail` handles
 time-outs first. To handle them without other calls, run `pool.expire()` regularly.
 
+A customer orders a render through `const orders = createRenderOrders({ maxAttempts, log })`:
+`orders.place({ wallet, seconds, resolution, rush })` spends the price from the wallet and queues the
+job (rush first), and `orders.get(number)` returns `{ number, jobId, price, state, refunded,
+ledgerIndex }`. `orders.toCsv()` lists the orders (`number,price,state,refunded`, oldest first), while
+`orders.queue.toCsv()` lists the queue's jobs. Workers run the jobs through `orders.queue`, which has no `add`. When a job finally
+fails, the price is refunded to the wallet that paid, once: a spend already refunded by hand is not
+paid a second time. If the refund cannot be made (the balance would pass `Number.MAX_SAFE_INTEGER`),
+the order stays `failed` with `refunded` 0 until the wallet has room and somebody refunds it by hand
+at `ledgerIndex`. `refunded` is read from the wallet,
+so it shows the price in both cases, and 0 until a refund is made.
+
 ## Errors
 
 Every error is thrown before anything changes: the wallet, queue or pool is left as it was. One
@@ -103,6 +114,8 @@ the `filter` and its `id` and `kind`). Functions that take a wallet expect one m
 | `TypeError` | `pool.addWorker(worker)` | `worker` is not an object, or `worker.id` is not a non-empty string |
 | `TypeError` | `pool.take(workerId)`, `pool.complete(workerId, job)`, `pool.fail(workerId, job)` | `workerId` is not a non-empty string; for `complete` and `fail` also: `job` is not an object, or `job.id` is not a non-empty string |
 | `Error` | `pool.take()`, `pool.complete()`, `pool.fail()`, `pool.expire()` | called while another of these pool calls is running (from a log's `record`): "the pool is busy" |
+| `TypeError` | `createRenderOrders(options)` | `options` is given but is not an object, or `options.log` is given but is not a job log |
+| `TypeError` | `orders.place(request)` | `request` is not an object; otherwise `place` passes on the errors of `renderPrice()` and `spend()` |
 | `TypeError` | `renderPrice(job)` | `job` is not an object, or `job.rush` is neither a boolean nor omitted |
 | `RangeError` | `assertPoints(value, name)` | `value` is not a non-negative safe integer |
 | `RangeError` | `createWallet(initial, options)` | `initial`, or `options.spendLimit` when given, is not a non-negative safe integer |
@@ -119,6 +132,8 @@ the `filter` and its `id` and `kind`). Functions that take a wallet expect one m
 | `RangeError` | `pool.addWorker(worker)` | `worker.limit` is not a positive safe integer |
 | `RangeError` | `pool.complete(workerId, job)`, `pool.fail(workerId, job)` | `job.attempts` is not a positive safe integer |
 | `RangeError` | `pool.take()`, `pool.complete()`, `pool.fail()`, `pool.expire()` | the clock (`now`, default `Date.now`) returns something other than a non-negative safe integer |
+| `RangeError` | `createRenderOrders(options)` | `options.maxAttempts` is not a positive safe integer |
+| `RangeError` | `orders.get(number)` | `number` is not a positive safe integer |
 | `RangeError` | `renderPrice(job)` | `job.seconds` is not a positive safe integer, `job.resolution` is not `'720p'`, `'1080p'` or `'4k'` (other names such as `toString` included), or the price would exceed `Number.MAX_SAFE_INTEGER` |
 | `SpendLimitError` | `spend()` (`src/wallet.js`) | `amount` is above the wallet's spend limit: its own, or `DEFAULT_SPEND_LIMIT` (10000). Carries `limit` and `requested`. Checked before the balance |
 | `InsufficientPointsError` | `spend()` (`src/wallet.js`) | `amount` is above the balance. Carries `available` and `requested` |
@@ -129,6 +144,7 @@ the `filter` and its `id` and `kind`). Functions that take a wallet expect one m
 | `DuplicateWorkerError` | `pool.addWorker(worker)` (`src/worker-pool.js`) | the pool already has a worker with `worker.id`. Carries `id` |
 | `UnknownWorkerError` | `pool.take(workerId)`, `pool.complete()`, `pool.fail()` (`src/worker-pool.js`) | the pool has no worker with `workerId`. Carries `id` |
 | `JobNotHeldError` | `pool.complete(workerId, job)`, `pool.fail(workerId, job)` (`src/worker-pool.js`) | that worker does not hold that attempt of the job: it timed out, was already reported, is held by another worker or again by the same one, or was never taken. Carries `workerId`, `jobId` and `attempts` |
+| `UnknownOrderError` | `orders.get(number)` (`src/render-orders.js`) | there is no order with `number`. Carries `number` |
 
 ## Checks
 
