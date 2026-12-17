@@ -1,6 +1,7 @@
 // A render queue for video production jobs: jobs wait, run, and end done or failed.
 
 import { formatCsv } from './csv.js';
+import { assertObject, assertPositiveInteger } from './validate.js';
 
 /**
  * @typedef {'waiting' | 'running' | 'done' | 'failed'} JobState
@@ -68,28 +69,6 @@ export class JobNotRunningError extends Error {
 function assertId(id) {
   if (typeof id !== 'string' || id === '') {
     throw new TypeError('id must be a non-empty string');
-  }
-}
-
-/**
- * Throws a RangeError unless `value` is a positive safe integer.
- * @param {unknown} value
- * @param {string} name
- */
-function assertPositiveInteger(value, name) {
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    throw new RangeError(`${name} must be a positive safe integer`);
-  }
-}
-
-/**
- * Throws a TypeError unless `value` is a non-null object.
- * @param {unknown} value
- * @param {string} name
- */
-function assertObject(value, name) {
-  if (value === null || typeof value !== 'object') {
-    throw new TypeError(`${name} must be an object`);
   }
 }
 
