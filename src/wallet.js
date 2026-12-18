@@ -17,7 +17,8 @@ export function assertPoints(value, name) {
 /**
  * @typedef {{ type: 'charge' | 'spend', amount: number, balance: number, memo: string | undefined }} ChargeOrSpendEntry
  * @typedef {{ type: 'refund', amount: number, balance: number, memo: string | undefined, refundOf: number }} RefundEntry
- * @typedef {ChargeOrSpendEntry | RefundEntry} LedgerEntry
+ * @typedef {{ type: 'transfer-in' | 'transfer-out', amount: number, balance: number, memo: string | undefined }} TransferEntry
+ * @typedef {ChargeOrSpendEntry | RefundEntry | TransferEntry} LedgerEntry
  * @typedef {{ balance: number, ledger: LedgerEntry[], spendLimit: number }} Wallet
  *   `spendLimit` caps each single spend.
  * @typedef {{ spendLimit?: number }} WalletOptions
@@ -140,6 +141,49 @@ export function spend(wallet, amount, memo) {
   wallet.ledger.push({ type: 'spend', amount, balance, memo });
   wallet.balance = balance;
   return balance;
+}
+
+/**
+ * Moves `amount` points from one wallet to another: records a `transfer-out`
+ * entry on the sender and a `transfer-in` entry on the receiver, each with
+ * that wallet's new balance and the same memo. The sender is held to the
+ * rules of spend() (its spend limit, checked before its balance), the
+ * receiver to the overflow rule of charge(); the receiver's spend limit plays
+ * no part. Sending exactly the balance or exactly the limit is allowed.
+ * Any failure leaves both wallets unchanged.
+ * @param {Wallet} from the sender
+ * @param {Wallet} to the receiver, a different wallet
+ * @param {number} amount positive safe integer
+ * @param {string} [memo] optional note stored in both ledger entries
+ * @returns {{ from: number, to: number }} the two new balances
+ * @throws {RangeError} if `amount` is not a positive safe integer, `to` is
+ *   `from`, or the receiver's balance would exceed Number.MAX_SAFE_INTEGER
+ * @throws {TypeError} if `memo` is neither a string nor undefined
+ * @throws {SpendLimitError} if `amount` exceeds the sender's spend limit
+ * @throws {InsufficientPointsError} if `amount` exceeds the sender's balance
+ */
+export function transfer(from, to, amount, memo) {
+  assertPositiveInteger(amount, 'amount');
+  assertOptional(memo, 'string', 'memo');
+  if (from === to) {
+    throw new RangeError('cannot transfer to the same wallet');
+  }
+  if (amount > from.spendLimit) {
+    throw new SpendLimitError(from.spendLimit, amount);
+  }
+  if (amount > from.balance) {
+    throw new InsufficientPointsError(from.balance, amount);
+  }
+  const fromBalance = from.balance - amount;
+  const toBalance = to.balance + amount;
+  if (!Number.isSafeInteger(toBalance)) {
+    throw new RangeError('balance would exceed Number.MAX_SAFE_INTEGER');
+  }
+  from.ledger.push({ type: 'transfer-out', amount, balance: fromBalance, memo });
+  to.ledger.push({ type: 'transfer-in', amount, balance: toBalance, memo });
+  from.balance = fromBalance;
+  to.balance = toBalance;
+  return { from: fromBalance, to: toBalance };
 }
 
 /**
