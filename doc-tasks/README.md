@@ -14,3 +14,4 @@ report, and what the reviews found.
 | [YSFAI-14](YSFAI-14-render-orders/README.md) | Take render orders, refund failed ones and export the orders as CSV | 2 | [#10](https://github.com/jedikim/cao-devloop-testbed/pull/10) |
 | [YSFAI-17](YSFAI-17-order-cancel-coupons/README.md) | 렌더 주문 취소와 할인 쿠폰 | 4 | [#11](https://github.com/jedikim/cao-devloop-testbed/pull/11) |
 | [YSFAI-22](YSFAI-22-keep-changes-small/README.md) | Add a "Keep changes small" section to AGENTS.md | 1 | [#12](https://github.com/jedikim/cao-devloop-testbed/pull/12) |
+| [YSFAI-24](YSFAI-24-wallet-transfer/README.md) | Transfer points between two wallets | 3 | [#13](https://github.com/jedikim/cao-devloop-testbed/pull/13) |
