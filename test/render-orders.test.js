@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createRenderOrders, OrderNotWaitingError, UnknownOrderError } from '../src/render-orders.js';
+import {
+  createRenderOrders, CouponUsedUpError, OrderNotWaitingError, UnknownCouponError, UnknownOrderError,
+} from '../src/render-orders.js';
 import { createJobLog } from '../src/job-log.js';
 import { createWorkerPool } from '../src/worker-pool.js';
 import { charge, createWallet, findRefund, history, refund, spend, balanceOf } from '../src/wallet.js';
@@ -18,7 +20,7 @@ test('place spends the price, queues the job and returns the order; rush goes fi
   const wallet = createWallet(1000);
   charge(wallet, 1, 'gift');
   assert.deepEqual(orders.place({ wallet, seconds: 100, resolution: '1080p' }),
-    { number: 1, jobId: 'order-1', price: 300, state: 'waiting', refunded: 0, ledgerIndex: 1 });
+    { number: 1, jobId: 'order-1', price: 300, state: 'waiting', refunded: 0, ledgerIndex: 1, coupon: undefined });
   assert.equal(orders.place({ wallet, seconds: 30, resolution: '720p', rush: true }).number, 2); // 60 * 1.5
   assert.deepEqual(history(wallet).map((e) => [e.type, e.amount, e.memo]),
     [['charge', 1, 'gift'], ['spend', 300, 'render order 1'], ['spend', 90, 'render order 2']]);
@@ -208,8 +210,8 @@ test('cancel refunds a waiting order once, also one waiting for a retry, and tak
   orders.place({ wallet, seconds: 50, resolution: '720p' }); // 2, price 100, ledger 1
   orders.place({ wallet, seconds: 30, resolution: '720p', rush: true }); // 3, price 90, ledger 2
   failNext(orders, 1); // order 3 waits for a retry
-  assert.deepEqual(orders.cancel(2), { number: 2, jobId: 'order-2', price: 100, state: 'cancelled', refunded: 100, ledgerIndex: 1 });
-  assert.deepEqual(orders.cancel(3), { number: 3, jobId: 'order-3', price: 90, state: 'cancelled', refunded: 90, ledgerIndex: 2 });
+  assert.deepEqual(orders.cancel(2), { number: 2, jobId: 'order-2', price: 100, state: 'cancelled', refunded: 100, ledgerIndex: 1, coupon: undefined });
+  assert.deepEqual(orders.cancel(3), { number: 3, jobId: 'order-3', price: 90, state: 'cancelled', refunded: 90, ledgerIndex: 2, coupon: undefined });
   assert.deepEqual(history(wallet).slice(3).map((e) => [e.type, e.amount, e.refundOf]), [['refund', 100, 1], ['refund', 90, 2]]);
   assert.deepEqual([balanceOf(wallet), balanceOf(other)], [1009, 450]);
   const before = snapshot(orders, log, wallet, other);
@@ -326,4 +328,204 @@ test('an order a worker holds, also overdue, cannot be cancelled until the pool 
   assert.equal(pool.take('w'), null);
   assert.throws(() => pool.complete('w', job), { name: 'JobNotHeldError' });
   assert.deepEqual(log.entries({ id: 'order-1' }).map((e) => `${e.kind} ${e.attempts}`), ['added 0', 'started 1', 'retried 1', 'cancelled 1']);
+});
+
+/** 100 seconds of 720p: 200 points before a discount. */
+const long = { seconds: 100, resolution: '720p' };
+
+/** Everything a rejected place() could change, and the next order number. */
+const placeState = (orders, wallet, codes) => JSON.stringify([wallet, orders.toCsv(), orders.queue.toCsv(),
+  codes.map((code) => orders.remainingUses(code))]);
+
+test('place with a coupon charges the discounted price, counts one use and get() shows the code', () => {
+  const orders = createRenderOrders({ coupons: [{ code: 'SAVE25', percent: 25, uses: 3 }, { code: 'HALF', percent: 50, uses: 7 }] });
+  const wallet = createWallet(2000);
+  assert.deepEqual(orders.place({ wallet, ...long, coupon: 'SAVE25' }),
+    { number: 1, jobId: 'order-1', price: 150, state: 'waiting', refunded: 0, ledgerIndex: 0, coupon: 'SAVE25' });
+  assert.equal(orders.place({ wallet, seconds: 13, resolution: '1080p', rush: true, coupon: 'HALF' }).price, 50); // 59 / 2 = 29.5 -> 30, lifted to 50
+  assert.equal(orders.place({ wallet, seconds: 200, resolution: '1080p', rush: true, coupon: 'HALF' }).price, 450); // 900 / 2
+  assert.deepEqual(orders.place({ wallet, ...long, discount: 90, percent: 90 }), // no coupon: request discounts are ignored
+    { number: 4, jobId: 'order-4', price: 200, state: 'waiting', refunded: 0, ledgerIndex: 3, coupon: undefined });
+  assert.equal(orders.place({ wallet, ...long, coupon: 'SAVE25', discount: 90, percent: 90 }).price, 150);
+  assert.deepEqual([orders.remainingUses('SAVE25'), orders.remainingUses('HALF')], [1, 5]);
+  assert.deepEqual([1, 2, 3, 4, 5].map((n) => orders.get(n).coupon), ['SAVE25', 'HALF', 'HALF', undefined, 'SAVE25']);
+  assert.equal(balanceOf(wallet), 2000 - 150 - 50 - 450 - 200 - 150);
+  assert.equal(orders.toCsv().split('\r\n')[0], 'number,price,state,refunded');
+});
+
+test('a bad, unknown or used-up coupon is rejected before the price is computed; nothing changes', () => {
+  const log = createJobLog();
+  const orders = createRenderOrders({ log, coupons: [{ code: 'ONE', percent: 10, uses: 1 }, { code: '__proto__', percent: 20, uses: 2 }] });
+  const wallet = createWallet(500);
+  assert.equal(orders.place({ wallet, ...long, coupon: 'ONE' }).price, 180);
+  const before = placeState(orders, wallet, ['ONE', '__proto__']);
+  const entries = log.entries().length;
+  const bad = { wallet, seconds: 0, resolution: '8k' }; // renderPrice() would throw a RangeError
+  rejectsAll([
+    [(coupon) => orders.place({ ...bad, coupon }), ['', null, 5, false, new String('ONE'), ['ONE'], {}], 'TypeError', 'coupon must be a non-empty string'],
+  ]);
+  for (const code of ['NOPE', 'one', 'ONE ', 'toString', 'constructor', 'hasOwnProperty']) {
+    assert.throws(() => orders.place({ ...bad, coupon: code }), (e) => e instanceof UnknownCouponError && e.name === 'UnknownCouponError'
+      && e.code === code && e.message === `coupon ${JSON.stringify(code)} does not exist`, code);
+  }
+  assert.throws(() => orders.place({ ...bad, coupon: 'ONE' }), (e) => e instanceof CouponUsedUpError && e.name === 'CouponUsedUpError'
+    && e.code === 'ONE' && e.message === 'coupon "ONE" has no uses left');
+  assert.equal(placeState(orders, wallet, ['ONE', '__proto__']), before);
+  assert.equal(log.entries().length, entries);
+  assert.deepEqual([orders.place({ wallet, ...long, coupon: '__proto__' }).number, orders.remainingUses('__proto__')], [2, 1]);
+});
+
+test('an order rejected by renderPrice() or spend() uses no coupon use and no order number', () => {
+  const orders = createRenderOrders({ coupons: [{ code: 'TEN', percent: 10, uses: 2 }] });
+  const wallet = createWallet(300, { spendLimit: 250 });
+  const before = placeState(orders, wallet, ['TEN']);
+  for (const [request, name] of [
+    [{ seconds: 0, resolution: '720p' }, 'RangeError'], [{ seconds: 10, resolution: '480p' }, 'RangeError'],
+    [{ seconds: 10, resolution: '720p', rush: 'yes' }, 'TypeError'],
+    [{ seconds: 200, resolution: '720p' }, 'SpendLimitError'], // 400 * 0.9 = 360 > 250
+  ]) assert.throws(() => orders.place({ wallet, ...request, coupon: 'TEN' }), { name }, JSON.stringify(request));
+  orders.place({ wallet, seconds: 130, resolution: '720p', coupon: 'TEN' }); // 234, balance 66
+  const after = placeState(orders, wallet, ['TEN']);
+  assert.notEqual(after, before);
+  assert.throws(() => orders.place({ wallet, seconds: 50, resolution: '720p', coupon: 'TEN' }), { name: 'InsufficientPointsError' });
+  assert.equal(placeState(orders, wallet, ['TEN']), after);
+  assert.deepEqual([orders.remainingUses('TEN'), orders.place({ wallet, ...short, coupon: 'TEN' }).number], [1, 2]);
+  assert.equal(orders.remainingUses('TEN'), 0);
+});
+
+test('the use is counted and the order registered before the job is added; a log on added may place and cancel again', () => {
+  const seen = [];
+  let orders;
+  const wallet = createWallet(1000);
+  orders = createRenderOrders({
+    coupons: [{ code: 'C', percent: 20, uses: 3 }],
+    log: {
+      record(entry) {
+        if (entry.kind !== 'added' || entry.id !== 'order-1') return;
+        seen.push([orders.get(1).coupon, orders.get(1).state, orders.remainingUses('C')]);
+        orders.place({ wallet, ...long, coupon: 'C' }); // 2
+        seen.push(orders.remainingUses('C'));
+        orders.cancel(1);
+        seen.push(orders.remainingUses('C'));
+      },
+    },
+  });
+  const placed = orders.place({ wallet, ...long, coupon: 'C' });
+  assert.deepEqual(seen, [['C', 'waiting', 2], 1, 2]);
+  assert.deepEqual([placed.number, placed.state, placed.refunded], [1, 'cancelled', 160]);
+  assert.deepEqual([orders.get(2).state, orders.remainingUses('C'), balanceOf(wallet)], ['waiting', 2, 840]);
+  assert.deepEqual(orders.queue.toCsv().split('\r\n').slice(1), ['order-1,0,cancelled,0', 'order-2,0,waiting,0']);
+});
+
+test('the use comes back once on cancel and on final failure, before the caller log, never on retry, completion or refused cancel', () => {
+  const seen = [];
+  let orders;
+  const wallet = createWallet(3000);
+  orders = createRenderOrders({
+    maxAttempts: 2,
+    coupons: [{ code: 'ONE', percent: 10, uses: 1 }, { code: 'TWO', percent: 30, uses: 1 }],
+    log: {
+      record(entry) {
+        if (entry.kind !== 'cancelled' && entry.kind !== 'failed') return;
+        const code = orders.get(Number(entry.id.slice(6))).coupon;
+        seen.push(`${entry.kind} ${code} ${orders.remainingUses(code)}`);
+        seen.push(orders.place({ wallet, ...short, coupon: code }).number); // the code works again at once
+      },
+    },
+  });
+  orders.place({ wallet, ...long, coupon: 'ONE' }); // 1
+  orders.place({ wallet, ...long, coupon: 'TWO' }); // 2
+  orders.queue.fail(orders.queue.next().id); // 1 waits for a retry
+  assert.equal(orders.remainingUses('ONE'), 0);
+  orders.cancel(1); // ONE back, callback places 3 with ONE
+  orders.queue.fail(orders.queue.next().id); // 2 retried
+  orders.queue.complete(orders.queue.next().id); // 3 done
+  orders.queue.fail(orders.queue.next().id); // 2 failed for the last time: TWO back, callback places 4 with TWO
+  assert.deepEqual(seen, ['cancelled ONE 1', 3, 'failed TWO 1', 4]);
+  assert.deepEqual([orders.remainingUses('ONE'), orders.remainingUses('TWO')], [0, 0]);
+  refund(wallet, orders.get(3).ledgerIndex, 'by hand'); // done order refunded by hand: no use back
+  for (const n of [1, 2, 3]) assert.throws(() => orders.cancel(n), { name: 'OrderNotWaitingError' });
+  orders.queue.next(); // 4 running
+  assert.throws(() => orders.cancel(4), { name: 'OrderNotWaitingError' });
+  assert.deepEqual([orders.remainingUses('ONE'), orders.remainingUses('TWO'), orders.remainingUses('ONE')], [0, 0, 0]);
+  assert.deepEqual([1, 2, 3, 4].map((n) => orders.get(n).refunded), [180, 140, 50, 0]);
+});
+
+test('a spend refunded by hand before the cancel gives the use back once, at the cancel', () => {
+  const orders = createRenderOrders({ coupons: [{ code: 'ONE', percent: 10, uses: 1 }] });
+  const wallet = createWallet(500);
+  orders.place({ wallet, ...long, coupon: 'ONE' });
+  refund(wallet, 0, 'by hand');
+  assert.equal(orders.remainingUses('ONE'), 0); // still waiting: the use stays spent
+  assert.throws(() => orders.place({ wallet, ...long, coupon: 'ONE' }), CouponUsedUpError);
+  orders.cancel(1);
+  assert.deepEqual([orders.remainingUses('ONE'), orders.remainingUses('ONE')], [1, 1]);
+  assert.equal(history(wallet).filter((e) => e.type === 'refund').length, 1);
+  orders.place({ wallet, ...long, coupon: 'ONE' });
+  assert.equal(orders.remainingUses('ONE'), 0);
+});
+
+test('a final failure whose refund overflows keeps the use; a later refund by hand gives it back once, at the next lookup', () => {
+  const MAX = Number.MAX_SAFE_INTEGER;
+  for (const lookup of ['place', 'remainingUses']) {
+    const orders = createRenderOrders({ maxAttempts: 1, coupons: [{ code: 'ONE', percent: 10, uses: 1 }, { code: 'X', percent: 5, uses: 9 }] });
+    const full = createWallet(500, { spendLimit: MAX });
+    const other = createWallet(1000);
+    orders.place({ wallet: full, ...long, coupon: 'ONE' }); // 180
+    orders.place({ wallet: other, ...long, coupon: 'X' });
+    charge(full, MAX - balanceOf(full) - 100);
+    failNext(orders, 1);
+    assert.deepEqual([orders.get(1).state, orders.get(1).refunded], ['failed', 0]);
+    assert.throws(() => orders.place({ wallet: other, ...short, coupon: 'ONE' }), CouponUsedUpError);
+    assert.equal(orders.remainingUses('ONE'), 0);
+    spend(full, 500);
+    refund(full, 0, 'by hand'); // nobody calls get() or toCsv() after this
+    failNext(orders, 1); // order 2 fails finally: its own code X gets its use back, ONE does not
+    if (lookup === 'place') {
+      assert.equal(orders.place({ wallet: other, ...short, coupon: 'ONE' }).coupon, 'ONE', lookup);
+      assert.equal(orders.remainingUses('ONE'), 0, lookup);
+    } else {
+      assert.deepEqual([orders.remainingUses('ONE'), orders.remainingUses('ONE')], [1, 1], lookup);
+    }
+    assert.equal(orders.remainingUses('X'), 9, lookup);
+  }
+});
+
+test('the coupons option is checked, copied into the desk, and matched as exact strings', () => {
+  rejectsAll([
+    [(coupons) => createRenderOrders({ coupons }), [null, 'A', 5, {}, { length: 1, 0: { code: 'A', percent: 1, uses: 1 } }], 'TypeError', 'coupons must be an array or omitted'],
+    [(coupons) => createRenderOrders({ coupons }), [[null], [undefined], [5], ['A'], new Array(1)], 'TypeError', 'coupons[0] must be an object'],
+    [(code) => createRenderOrders({ coupons: [{ code, percent: 1, uses: 1 }] }), [undefined, '', 5, null, new String('A')], 'TypeError', 'coupons[0].code must be a non-empty string'],
+    [(percent) => createRenderOrders({ coupons: [{ code: 'A', percent, uses: 1 }] }), [undefined, 0, 101, 1.5, '5', null], 'RangeError', 'coupons[0].percent must be an integer from 1 to 100'],
+    [(uses) => createRenderOrders({ coupons: [{ code: 'A', percent: 1, uses }] }), [undefined, 0, -1, 1.5, '2', null, Number.MAX_SAFE_INTEGER + 1], 'RangeError', 'coupons[0].uses must be a positive safe integer'],
+    [(code) => createRenderOrders({ coupons: [{ code: 'A', percent: 5, uses: 1 }, { code, percent: 6, uses: 2 }] }), ['A'], 'RangeError', 'coupon "A" is given twice'],
+  ]);
+  const hole = [{ code: 'A', percent: 5, uses: 1 }];
+  hole[2] = { code: 'B', percent: 5, uses: 1 };
+  assert.throws(() => createRenderOrders({ coupons: hole }), { name: 'TypeError', message: 'coupons[1] must be an object' });
+  assert.throws(() => createRenderOrders().place({ wallet: createWallet(100), ...short, coupon: 'A' }), UnknownCouponError);
+  assert.equal(createRenderOrders({ coupons: undefined }).place({ wallet: createWallet(100), ...short }).coupon, undefined);
+  const list = [{ code: 'A', percent: 50, uses: 1 }, { code: 'toString', percent: 10, uses: 2 }];
+  const orders = createRenderOrders({ coupons: list });
+  list[0].percent = 1;
+  list[0].uses = 50;
+  list[1].code = 'B';
+  list.push({ code: 'C', percent: 1, uses: 1 });
+  const wallet = createWallet(1000);
+  assert.equal(orders.place({ wallet, ...long, coupon: 'A' }).price, 100);
+  assert.throws(() => orders.place({ wallet, ...long, coupon: 'A' }), CouponUsedUpError);
+  for (const code of ['B', 'C', 'a', '__proto__', 'valueOf']) assert.throws(() => orders.remainingUses(code), (e) => e instanceof UnknownCouponError && e.code === code, code);
+  assert.equal(orders.remainingUses('toString'), 2);
+  rejectsAll([[(code) => orders.remainingUses(code), [undefined, '', 5, null], 'TypeError', 'code must be a non-empty string']]);
+});
+
+test('two desks made from the same coupons do not share counts', () => {
+  const coupons = [{ code: 'ONE', percent: 10, uses: 1 }];
+  const a = createRenderOrders({ coupons });
+  const b = createRenderOrders({ coupons });
+  a.place({ wallet: createWallet(500), ...long, coupon: 'ONE' });
+  assert.deepEqual([a.remainingUses('ONE'), b.remainingUses('ONE')], [0, 1]);
+  assert.equal(b.place({ wallet: createWallet(500), ...long, coupon: 'ONE' }).price, 180);
+  a.cancel(1);
+  assert.deepEqual([a.remainingUses('ONE'), b.remainingUses('ONE')], [1, 0]);
 });

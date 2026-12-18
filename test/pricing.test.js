@@ -52,3 +52,38 @@ test('renderPrice rejects invalid input', () => {
       'TypeError', 'rush must be a boolean or omitted'],
   ]);
 });
+
+test('a discount cuts the rush price, rounded up, before the minimum and the MAX_SAFE_INTEGER check', () => {
+  const cases = [
+    // [seconds, resolution, rush, discount, price, why]
+    [13, '1080p', true, 8, 55, 'rush 58.5 -> 59, then 59 * 0.92 = 54.28 rounded up (discount first would give 54)'],
+    [100, '720p', undefined, 25, 150, '200 less 25 percent, no fraction'],
+    [101, '720p', false, 1, 200, '202 * 0.99 = 199.98 rounded up'],
+    [100, '4k', true, 99, 50, '900 less 99 percent is 9, lifted to 50'],
+    [20, '720p', undefined, 10, 50, '40 * 0.9 = 36 lifted to 50 (the minimum is not cut)'],
+    [100, '720p', true, 100, 50, '100 percent: 0 lifted to 50'],
+    [1, '720p', undefined, 100, 50, '100 percent of the smallest job'],
+    [17, '1080p', undefined, 2, 50, '51 * 0.98 = 49.98 rounds up to exactly 50'],
+    [26, '1080p', undefined, 35, 51, '78 * 0.65 = 50.7 rounds up to 51'],
+  ];
+  for (const [seconds, resolution, rush, discount, price, why] of cases) {
+    assert.equal(renderPrice({ seconds, resolution, rush, discount }), price, why);
+    assert.equal(renderPrice({ seconds, resolution, rush }) >= price, true, why);
+  }
+  assert.equal(renderPrice({ seconds: 13, resolution: '1080p', rush: true, discount: undefined }), 59);
+});
+
+test('a discount is exact for large prices, and the MAX_SAFE_INTEGER check comes after it', () => {
+  const ceilCut = (price, discount) => Number((BigInt(price) * BigInt(100 - discount) + 99n) / 100n);
+  assert.equal(renderPrice({ seconds: (MAX - 1) / 2, resolution: '720p', discount: 3 }), ceilCut(MAX - 1, 3));
+  assert.equal(ceilCut(MAX - 1, 3), 8736983277098761); // 8736983277098760.3 rounded up
+  assert.equal(renderPrice({ seconds: 1333333333333333, resolution: '1080p', rush: true, discount: 1 }), ceilCut(5999999999999999, 1));
+  assert.equal(renderPrice({ seconds: MAX, resolution: '720p', discount: 60 }), ceilCut(2 * MAX, 60)); // over MAX before the cut
+  assert.throws(() => renderPrice({ seconds: MAX, resolution: '720p', discount: 49 }), { name: 'RangeError', message: 'price would exceed Number.MAX_SAFE_INTEGER' });
+});
+
+test('renderPrice rejects a discount that is not an integer from 1 to 100', () => {
+  rejectsAll([[(discount) => renderPrice({ seconds: 100, resolution: '720p', discount }),
+    [0, -0, -1, 101, 1.5, 99.9, Number.NaN, Infinity, '8', null, 8n, true, {}, new Number(8)],
+    'RangeError', 'discount must be an integer from 1 to 100']]);
+});

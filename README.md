@@ -25,7 +25,9 @@ render queue for video production jobs (`src/render-queue.js`), a job log for th
 through a shared helper (`src/csv.js`), and all of them share their argument checks
 (`src/validate.js`). `renderPrice({ seconds, resolution, rush })`
 charges 2, 3 or 6 points per second for 720p, 1080p or 4k, 1.5 times (rounded up) for a rush job,
-and at least 50 points.
+then less an optional `discount` (an integer percent from 1 to 100, rounded up after the cut), and
+at least 50 points, also at 100 percent. Example: 13 seconds of 1080p rush is 59 points, with a
+discount of 8 it is 55.
 
 ## Render queue example
 
@@ -83,10 +85,10 @@ whether it waits again; a late report of it is rejected. A call with an invalid 
 unknown worker is rejected before anything happens; a valid `take`, `complete` or `fail` handles
 time-outs first. To handle them without other calls, run `pool.expire()` regularly.
 
-A customer orders a render through `const orders = createRenderOrders({ maxAttempts, log })`:
-`orders.place({ wallet, seconds, resolution, rush })` spends the price from the wallet and queues the
-job (rush first), and `orders.get(number)` returns `{ number, jobId, price, state, refunded,
-ledgerIndex }`. `orders.toCsv()` lists the orders (`number,price,state,refunded`, oldest first), while
+A customer orders a render through `const orders = createRenderOrders({ maxAttempts, log, coupons })`:
+`orders.place({ wallet, seconds, resolution, rush, coupon })` spends the price from the wallet and
+queues the job (rush first), and `orders.get(number)` returns `{ number, jobId, price, state, refunded,
+ledgerIndex, coupon }`. `orders.toCsv()` lists the orders (`number,price,state,refunded`, oldest first), while
 `orders.queue.toCsv()` lists the queue's jobs. Workers run the jobs through `orders.queue`, which has no `add`. When a job finally
 fails, the price is refunded to the wallet that paid, once: a spend already refunded by hand is not
 paid a second time. If the refund cannot be made (the balance would pass `Number.MAX_SAFE_INTEGER`),
@@ -99,6 +101,16 @@ and the order's state becomes `cancelled`. A spend already refunded by hand is n
 time. If the refund cannot be made, the error is passed on and nothing changes, so the cancel can be
 tried again. `orders.queue` has no `cancel`: cancel through the orders.
 
+Coupons: `createRenderOrders({ coupons: [{ code, percent, uses }] })` gives the desk its own coupons,
+copied, each with a count of uses. `orders.place({ ..., coupon })` takes a code: the price is
+`renderPrice()` with the coupon's `percent` as `discount` (a `discount` in the request is ignored),
+and the order uses one of the coupon's uses once the spend succeeds; a rejected order uses none.
+`orders.get(number)` shows the order's `coupon` (undefined without one), and
+`orders.remainingUses(code)` reads how many uses a coupon has left. The use comes back once when the
+order is cancelled or finally fails and its spend is refunded; if that refund could not be made, the
+use comes back when the spend is refunded by hand, at the latest the next time the code is looked
+up. Two desks never share counts.
+
 ## Errors
 
 Every error is thrown before anything changes: the wallet, queue or pool is left as it was. One
@@ -108,7 +120,8 @@ that entry may be missing, the queue call still succeeds. `TypeError`
 and `RangeError` are JavaScript's built-in errors; only the custom error classes are exported, each
 from the module named in its "Thrown by" cell. An optional value that is omitted or `undefined`
 uses its default (`initial` 0, `spendLimit` `DEFAULT_SPEND_LIMIT`, `maxAttempts` 3, `priority` 0,
-`rush` false, `now` `Date.now`) or counts as omitted (`options`, `memo`, `log`, `maxEntries` keeps every entry, and
+`rush` false, `now` `Date.now`) or counts as omitted (`options`, `memo`, `log`, `maxEntries` keeps every entry,
+`coupons` (no coupons), `coupon` and `discount` (no cut), and
 the `filter` and its `id` and `kind`). Functions that take a wallet expect one made by
 `createWallet()`.
 
@@ -128,7 +141,10 @@ the `filter` and its `id` and `kind`). Functions that take a wallet expect one m
 | `TypeError` | `pool.take(workerId)`, `pool.complete(workerId, job)`, `pool.fail(workerId, job)` | `workerId` is not a non-empty string; for `complete` and `fail` also: `job` is not an object, or `job.id` is not a non-empty string |
 | `Error` | `pool.take()`, `pool.complete()`, `pool.fail()`, `pool.expire()` | called while another of these pool calls is running (from a log's `record`): "the pool is busy" |
 | `TypeError` | `createRenderOrders(options)` | `options` is given but is not an object, or `options.log` is given but is not a job log |
+| `TypeError` | `createRenderOrders(options)` | `options.coupons` is given but is not an array, an entry (or a hole) is not an object, or a coupon's `code` is not a non-empty string |
 | `TypeError` | `orders.place(request)` | `request` is not an object; otherwise `place` passes on the errors of `renderPrice()` and `spend()` |
+| `TypeError` | `orders.place(request)` | `request.coupon` is given but is not a non-empty string. Checked before the price |
+| `TypeError` | `orders.remainingUses(code)` | `code` is not a non-empty string |
 | `TypeError` | `renderPrice(job)` | `job` is not an object, or `job.rush` is neither a boolean nor omitted |
 | `RangeError` | `assertPoints(value, name)` | `value` is not a non-negative safe integer |
 | `RangeError` | `createWallet(initial, options)` | `initial`, or `options.spendLimit` when given, is not a non-negative safe integer |
@@ -146,9 +162,11 @@ the `filter` and its `id` and `kind`). Functions that take a wallet expect one m
 | `RangeError` | `pool.complete(workerId, job)`, `pool.fail(workerId, job)` | `job.attempts` is not a positive safe integer |
 | `RangeError` | `pool.take()`, `pool.complete()`, `pool.fail()`, `pool.expire()` | the clock (`now`, default `Date.now`) returns something other than a non-negative safe integer |
 | `RangeError` | `createRenderOrders(options)` | `options.maxAttempts` is not a positive safe integer |
+| `RangeError` | `createRenderOrders(options)` | a coupon's `percent` is not an integer from 1 to 100, its `uses` are not a positive safe integer, or a `code` is given twice |
 | `RangeError` | `orders.get(number)`, `orders.cancel(number)` | `number` is not a positive safe integer |
 | `RangeError` | `orders.cancel(number)` | the refund would take the wallet's balance past `Number.MAX_SAFE_INTEGER`; nothing changes. `cancel` passes on every error of `refund()` except `ALREADY_REFUNDED` |
 | `RangeError` | `renderPrice(job)` | `job.seconds` is not a positive safe integer, `job.resolution` is not `'720p'`, `'1080p'` or `'4k'` (other names such as `toString` included), or the price would exceed `Number.MAX_SAFE_INTEGER` |
+| `RangeError` | `renderPrice(job)` | `job.discount` is given but is not an integer from 1 to 100 |
 | `SpendLimitError` | `spend()` (`src/wallet.js`) | `amount` is above the wallet's spend limit: its own, or `DEFAULT_SPEND_LIMIT` (10000). Carries `limit` and `requested`. Checked before the balance |
 | `InsufficientPointsError` | `spend()` (`src/wallet.js`) | `amount` is above the balance. Carries `available` and `requested` |
 | `RefundError` | `refund()` (`src/wallet.js`) | `code: 'NOT_A_SPEND'`: the entry at `index` is a charge or a refund. `code: 'ALREADY_REFUNDED'`: that spend was refunded before. Carries `code` and `index` |
@@ -160,6 +178,8 @@ the `filter` and its `id` and `kind`). Functions that take a wallet expect one m
 | `UnknownWorkerError` | `pool.take(workerId)`, `pool.complete()`, `pool.fail()` (`src/worker-pool.js`) | the pool has no worker with `workerId`. Carries `id` |
 | `JobNotHeldError` | `pool.complete(workerId, job)`, `pool.fail(workerId, job)` (`src/worker-pool.js`) | that worker does not hold that attempt of the job: it timed out, was already reported, is held by another worker or again by the same one, or was never taken. Carries `workerId`, `jobId` and `attempts` |
 | `UnknownOrderError` | `orders.get(number)`, `orders.cancel(number)` (`src/render-orders.js`) | there is no order with `number`. Carries `number` |
+| `UnknownCouponError` | `orders.place(request)`, `orders.remainingUses(code)` (`src/render-orders.js`) | the desk has no coupon with that code (exact string; `toString` and the like included). Checked before the price. Carries `code` |
+| `CouponUsedUpError` | `orders.place(request)` (`src/render-orders.js`) | the coupon has no uses left. Checked before the price. Carries `code` |
 | `OrderNotWaitingError` | `orders.cancel(number)` (`src/render-orders.js`) | the order is running, done, failed or already cancelled. Checked before the wallet is touched. Carries `number` and `state` |
 
 ## Checks
