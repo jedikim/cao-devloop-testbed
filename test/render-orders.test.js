@@ -503,6 +503,13 @@ test('the coupons option is checked, copied into the desk, and matched as exact 
   const hole = [{ code: 'A', percent: 5, uses: 1 }];
   hole[2] = { code: 'B', percent: 5, uses: 1 };
   assert.throws(() => createRenderOrders({ coupons: hole }), { name: 'TypeError', message: 'coupons[1] must be an object' });
+  const inherited = Object.setPrototypeOf(new Array(1), [{ code: 'X', percent: 100, uses: 1 }]);
+  assert.throws(() => createRenderOrders({ coupons: inherited }), { name: 'TypeError', message: 'coupons[0] must be an object' });
+  let reads = 0;
+  const once = [];
+  Object.defineProperty(once, 0, { enumerable: true, get: () => (reads += 1) === 1 ? { code: 'G', percent: 10, uses: 1 } : undefined });
+  assert.equal(createRenderOrders({ coupons: once }).remainingUses('G'), 1);
+  assert.equal(reads, 1);
   assert.throws(() => createRenderOrders().place({ wallet: createWallet(100), ...short, coupon: 'A' }), UnknownCouponError);
   assert.equal(createRenderOrders({ coupons: undefined }).place({ wallet: createWallet(100), ...short }).coupon, undefined);
   const list = [{ code: 'A', percent: 50, uses: 1 }, { code: 'toString', percent: 10, uses: 2 }];

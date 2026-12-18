@@ -76,8 +76,9 @@ function readCoupons(coupons) {
   if (coupons === undefined) return byCode;
   if (!Array.isArray(coupons)) throw new TypeError('coupons must be an array or omitted');
   for (let i = 0; i < coupons.length; i += 1) {
-    assertObject(coupons[i], `coupons[${i}]`);
-    const { code, percent, uses } = coupons[i];
+    const entry = Object.hasOwn(coupons, i) ? coupons[i] : undefined; // a hole is never read through the prototype
+    assertObject(entry, `coupons[${i}]`);
+    const { code, percent, uses } = entry;
     assertNonEmptyString(code, `coupons[${i}].code`);
     assertPercent(percent, `coupons[${i}].percent`);
     assertPositiveInteger(uses, `coupons[${i}].uses`);
