@@ -89,7 +89,7 @@ function readCoupons(coupons) {
 }
 
 /** Columns written by toCsv(). */
-const ORDERS_CSV_HEADER = ['number', 'price', 'state', 'refunded'];
+const ORDERS_CSV_HEADER = ['number', 'price', 'state', 'refunded', 'coupon'];
 
 /** Order state after each kind of job log entry. */
 const STATE_AFTER = {
@@ -294,13 +294,13 @@ export function createRenderOrders(options = {}) {
   }
 
   /**
-   * Exports the orders as RFC 4180 CSV: the header `number,price,state,refunded`,
+   * Exports the orders as RFC 4180 CSV: the header `number,price,state,refunded,coupon`,
    * then one row per order in the order they were placed, with the values
-   * get() shows now; CRLF between rows, none at the end. Reads only.
+   * get() shows now (no coupon: an empty cell); CRLF between rows, none at the end. Reads only.
    * @returns {string}
    */
   function toCsv() {
-    const rows = [...orders.values()].map(toOrder).map(({ number, price, state, refunded }) => [number, price, state, refunded]);
+    const rows = [...orders.values()].map(toOrder).map(({ number, price, state, refunded, coupon }) => [number, price, state, refunded, coupon]);
     return formatCsv(ORDERS_CSV_HEADER, rows);
   }
 

@@ -88,7 +88,7 @@ time-outs first. To handle them without other calls, run `pool.expire()` regular
 A customer orders a render through `const orders = createRenderOrders({ maxAttempts, log, coupons })`:
 `orders.place({ wallet, seconds, resolution, rush, coupon })` spends the price from the wallet and
 queues the job (rush first), and `orders.get(number)` returns `{ number, jobId, price, state, refunded,
-ledgerIndex, coupon }`. `orders.toCsv()` lists the orders (`number,price,state,refunded`, oldest first), while
+ledgerIndex, coupon }`. `orders.toCsv()` lists the orders (`number,price,state,refunded,coupon`, oldest first, the coupon cell empty without one), while
 `orders.queue.toCsv()` lists the queue's jobs. Workers run the jobs through `orders.queue`, which has no `add`. When a job finally
 fails, the price is refunded to the wallet that paid, once: a spend already refunded by hand is not
 paid a second time. If the refund cannot be made (the balance would pass `Number.MAX_SAFE_INTEGER`),

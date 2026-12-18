@@ -191,6 +191,7 @@ test('the README describes coupons with the orders and the discount with the pri
   assert.match(text, /The use comes back once when the order is cancelled or finally fails and its spend is refunded/);
   assert.match(text, /at the latest the next time the code is looked up/);
   assert.match(text, /Two desks never share counts/);
+  assert.match(text, /`orders\.toCsv\(\)` lists the orders \(`number,price,state,refunded,coupon`, oldest first, the coupon cell empty without one\)/);
 });
 
 test('the README error table describes both RefundError codes', () => {

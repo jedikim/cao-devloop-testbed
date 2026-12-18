@@ -160,7 +160,7 @@ test('orders.toCsv lists every order as get() shows it, oldest first, and change
   const MAX = Number.MAX_SAFE_INTEGER;
   const log = createJobLog();
   const orders = createRenderOrders({ maxAttempts: 1, log });
-  assert.equal(orders.toCsv(), 'number,price,state,refunded');
+  assert.equal(orders.toCsv(), 'number,price,state,refunded,coupon');
   const wallet = createWallet(400);
   const full = createWallet(100, { spendLimit: MAX });
   orders.place({ wallet, ...short }); // 1: done
@@ -172,7 +172,7 @@ test('orders.toCsv lists every order as get() shows it, oldest first, and change
   orders.place({ wallet, seconds: 50, resolution: '720p' }); // 5: waiting
   orders.queue.next(); // 4
   for (const report of ['complete', 'fail', 'fail']) orders.queue[report](orders.queue.next().id);
-  const lines = ['number,price,state,refunded', '1,50,done,0', '2,50,failed,0', '3,50,failed,50', '4,90,running,0', '5,100,waiting,0'];
+  const lines = ['number,price,state,refunded,coupon', '1,50,done,0,', '2,50,failed,0,', '3,50,failed,50,', '4,90,running,0,', '5,100,waiting,0,'];
   assert.equal(orders.toCsv(), lines.join('\r\n'));
   spend(full, 100); // make room, then refund by hand
   refund(full, orders.get(2).ledgerIndex);
@@ -180,8 +180,8 @@ test('orders.toCsv lists every order as get() shows it, oldest first, and change
   const state = () => JSON.stringify([wallet, full, log.entries(), orders.queue.toCsv(), [1, 2, 3, 4, 5].map(orders.get)]);
   const before = state();
   const csv = orders.toCsv();
-  assert.equal(csv, [...lines.slice(0, 2), '2,50,failed,50', ...lines.slice(3, 5), '5,100,waiting,100'].join('\r\n'));
-  assert.deepEqual(csv.split('\r\n').slice(1), [1, 2, 3, 4, 5].map(orders.get).map((o) => [o.number, o.price, o.state, o.refunded].join(',')));
+  assert.equal(csv, [...lines.slice(0, 2), '2,50,failed,50,', ...lines.slice(3, 5), '5,100,waiting,100,'].join('\r\n'));
+  assert.deepEqual(csv.split('\r\n').slice(1), [1, 2, 3, 4, 5].map(orders.get).map((o) => [o.number, o.price, o.state, o.refunded, ''].join(',')));
   assert.equal(state(), before);
   assert.equal(orders.queue.toCsv().split('\r\n')[0], 'id,priority,state,attempts');
 });
@@ -222,7 +222,7 @@ test('cancel refunds a waiting order once, also one waiting for a retry, and tak
   assert.deepEqual(orders.queue.stats(), { waiting: 1, running: 0, done: 0, failed: 0, cancelled: 2 });
   assert.equal(orders.queue.next().id, 'order-1');
   assert.equal(orders.queue.next(), null);
-  assert.equal(orders.toCsv(), ['number,price,state,refunded', '1,50,running,0', '2,100,cancelled,100', '3,90,cancelled,90'].join('\r\n'));
+  assert.equal(orders.toCsv(), ['number,price,state,refunded,coupon', '1,50,running,0,', '2,100,cancelled,100,', '3,90,cancelled,90,'].join('\r\n'));
   assert.deepEqual(orders.queue.toCsv().split('\r\n').slice(1), ['order-1,0,running,1', 'order-2,0,cancelled,0', 'order-3,1,cancelled,1']);
 });
 
@@ -350,7 +350,7 @@ test('place with a coupon charges the discounted price, counts one use and get()
   assert.deepEqual([orders.remainingUses('SAVE25'), orders.remainingUses('HALF')], [1, 5]);
   assert.deepEqual([1, 2, 3, 4, 5].map((n) => orders.get(n).coupon), ['SAVE25', 'HALF', 'HALF', undefined, 'SAVE25']);
   assert.equal(balanceOf(wallet), 2000 - 150 - 50 - 450 - 200 - 150);
-  assert.equal(orders.toCsv().split('\r\n')[0], 'number,price,state,refunded');
+  assert.equal(orders.toCsv().split('\r\n')[0], 'number,price,state,refunded,coupon');
 });
 
 test('a bad, unknown or used-up coupon is rejected before the price is computed; nothing changes', () => {
@@ -535,4 +535,33 @@ test('two desks made from the same coupons do not share counts', () => {
   assert.equal(b.place({ wallet: createWallet(500), ...long, coupon: 'ONE' }).price, 180);
   a.cancel(1);
   assert.deepEqual([a.remainingUses('ONE'), b.remainingUses('ONE')], [1, 0]);
+});
+
+test('orders.toCsv ends each row with the coupon code, quoted by csv.js when needed, in every state', () => {
+  const MAX = Number.MAX_SAFE_INTEGER;
+  const coupons = [{ code: 'A,B', percent: 10, uses: 5 }, { code: 'say "hi"', percent: 50, uses: 5 }, { code: 'L\r\nF', percent: 20, uses: 5 }, { code: 'PLAIN', percent: 25, uses: 5 }];
+  const orders = createRenderOrders({ maxAttempts: 1, coupons });
+  const wallet = createWallet(5000);
+  const full = createWallet(500, { spendLimit: MAX });
+  orders.place({ wallet, ...long, coupon: 'PLAIN' }); // 1: done, 150
+  orders.place({ wallet, ...long, coupon: 'A,B' }); // 2: failed, refunded, use back, 180
+  orders.place({ wallet: full, ...long, coupon: 'say "hi"' }); // 3: failed, refund overflowed, 100
+  orders.place({ wallet, ...long, coupon: 'L\r\nF' }); // 4: running, 160
+  orders.place({ wallet, ...long, coupon: 'A,B' }); // 5: cancelled, use back
+  orders.place({ wallet, ...long }); // 6: waiting, no coupon, 200
+  orders.place({ wallet, ...long, coupon: 'PLAIN' }); // 7: waiting
+  charge(full, MAX - balanceOf(full) - 50);
+  orders.queue.complete(orders.queue.next().id);
+  failNext(orders, 2);
+  orders.queue.next();
+  orders.cancel(5);
+  assert.deepEqual([orders.remainingUses('A,B'), orders.remainingUses('PLAIN')], [5, 3]);
+  const queueCsv = orders.queue.toCsv();
+  assert.equal(orders.toCsv(), [
+    'number,price,state,refunded,coupon', '1,150,done,0,PLAIN', '2,180,failed,180,"A,B"', '3,100,failed,0,"say ""hi"""',
+    '4,160,running,0,"L\r\nF"', '5,180,cancelled,180,"A,B"', '6,200,waiting,0,', '7,150,waiting,0,PLAIN',
+  ].join('\r\n'));
+  assert.equal(queueCsv, ['id,priority,state,attempts', 'order-1,0,done,1', 'order-2,0,failed,1', 'order-3,0,failed,1',
+    'order-4,0,running,1', 'order-5,0,cancelled,0', 'order-6,0,waiting,0', 'order-7,0,waiting,0'].join('\r\n'));
+  assert.equal(orders.queue.toCsv(), queueCsv);
 });
