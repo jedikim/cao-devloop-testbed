@@ -68,13 +68,13 @@ test('the entry is recorded after the queue has changed', () => {
   queue.next();
   queue.complete('b');
   assert.deepEqual(seen.slice(0, 5), [
-    ['added', { waiting: 1, running: 0, done: 0, failed: 0 }, 'a,0,waiting,0'],
-    ['started', { waiting: 0, running: 1, done: 0, failed: 0 }, 'a,0,running,1'],
-    ['retried', { waiting: 1, running: 0, done: 0, failed: 0 }, 'a,0,waiting,1'],
-    ['started', { waiting: 0, running: 1, done: 0, failed: 0 }, 'a,0,running,2'],
-    ['failed', { waiting: 0, running: 0, done: 0, failed: 1 }, 'a,0,failed,2'],
+    ['added', { waiting: 1, running: 0, done: 0, failed: 0, cancelled: 0 }, 'a,0,waiting,0'],
+    ['started', { waiting: 0, running: 1, done: 0, failed: 0, cancelled: 0 }, 'a,0,running,1'],
+    ['retried', { waiting: 1, running: 0, done: 0, failed: 0, cancelled: 0 }, 'a,0,waiting,1'],
+    ['started', { waiting: 0, running: 1, done: 0, failed: 0, cancelled: 0 }, 'a,0,running,2'],
+    ['failed', { waiting: 0, running: 0, done: 0, failed: 1, cancelled: 0 }, 'a,0,failed,2'],
   ]);
-  assert.deepEqual(seen.at(-1), ['completed', { waiting: 0, running: 0, done: 1, failed: 1 }, 'a,0,failed,2']);
+  assert.deepEqual(seen.at(-1), ['completed', { waiting: 0, running: 0, done: 1, failed: 1, cancelled: 0 }, 'a,0,failed,2']);
 });
 
 test('without a log the queue records nothing and behaves as before', () => {
@@ -141,7 +141,7 @@ test('changing returned entries or arrays does not change the log', () => {
 
 test('invalid input to the log is rejected; record copies only the three fields', () => {
   const log = createJobLog();
-  const kinds = 'kind must be one of added, started, completed, retried, failed';
+  const kinds = 'kind must be one of added, started, completed, retried, failed, cancelled';
   const entry = (fields) => log.record({ kind: 'added', id: 'a', attempts: 0, ...fields });
   rejectsAll([
     [createJobLog, [null, 5, 'x', true], 'TypeError', 'options must be an object'],
@@ -162,4 +162,24 @@ test('invalid input to the log is rejected; record copies only the three fields'
   log.record(fields);
   fields.id = 'b';
   assert.deepEqual(log.entries(), [{ kind: 'added', id: 'a', attempts: 0 }]);
+});
+
+test('a cancel leaves one cancelled entry with the attempts as they are; a refused cancel leaves none', () => {
+  const { log, queue } = logged({ maxAttempts: 3 });
+  queue.add({ id: 'a' });
+  queue.add({ id: 'b' });
+  queue.next(); // a
+  queue.fail('a');
+  queue.next(); // b
+  queue.next(); // a
+  queue.fail('a');
+  const before = log.entries().length;
+  queue.cancel('a');
+  for (const call of [() => queue.cancel('a'), () => queue.cancel('b'), () => queue.cancel('x')]) assert.throws(call);
+  queue.add({ id: 'c' });
+  queue.cancel('c');
+  assert.deepEqual(short(log.entries().slice(before)), ['cancelled a 2', 'added c 0', 'cancelled c 0']);
+  assert.deepEqual(short(log.entries({ kind: 'cancelled' })), ['cancelled a 2', 'cancelled c 0']);
+  log.record({ kind: 'cancelled', id: 'z', attempts: 4 });
+  assert.deepEqual(log.entries({ id: 'z', kind: 'cancelled' }), [{ kind: 'cancelled', id: 'z', attempts: 4 }]);
 });

@@ -5,8 +5,9 @@ import {
 } from './validate.js';
 
 /**
- * @typedef {'added' | 'started' | 'completed' | 'retried' | 'failed'} LogKind
- *   `retried`: the job failed and waits again; `failed`: it failed for the last time.
+ * @typedef {'added' | 'started' | 'completed' | 'retried' | 'failed' | 'cancelled'} LogKind
+ *   `retried`: the job failed and waits again; `failed`: it failed for the last time;
+ *   `cancelled`: it was taken out of the queue while waiting.
  * @typedef {{ kind: LogKind, id: string, attempts: number }} LogEntry
  *   `attempts` is the job's attempts at that moment.
  * @typedef {{
@@ -16,7 +17,7 @@ import {
  */
 
 /** Every kind of entry, in the order a job can reach them. */
-const KINDS = ['added', 'started', 'completed', 'retried', 'failed'];
+const KINDS = ['added', 'started', 'completed', 'retried', 'failed', 'cancelled'];
 
 /**
  * Throws a RangeError unless `kind` is one of KINDS.
@@ -49,7 +50,7 @@ export function createJobLog(options = {}) {
    * render queue calls this; the entry's fields are copied.
    * @param {LogEntry} entry
    * @throws {TypeError} if `entry` is not an object or its `id` is not a non-empty string
-   * @throws {RangeError} if its `kind` is not one of the five or its `attempts`
+   * @throws {RangeError} if its `kind` is not one of the six or its `attempts`
    *   is not a non-negative safe integer
    */
   function record(entry) {
@@ -69,7 +70,7 @@ export function createJobLog(options = {}) {
    * @returns {LogEntry[]}
    * @throws {TypeError} if `filter` is given but is not an object, or its `id`
    *   is given but is not a non-empty string
-   * @throws {RangeError} if its `kind` is given but is not one of the five
+   * @throws {RangeError} if its `kind` is given but is not one of the six
    */
   function entries(filter = {}) {
     assertObject(filter, 'filter');

@@ -12,3 +12,4 @@ report, and what the reviews found.
 | [YSFAI-5](YSFAI-5-render-queue-csv/README.md) | Export the render queue's jobs as CSV and list the library's errors | 3 | [#8](https://github.com/jedikim/cao-devloop-testbed/pull/8) |
 | [YSFAI-9](YSFAI-9-pricing-log-workers/README.md) | Add render pricing, a job log and worker management | 4 | [#9](https://github.com/jedikim/cao-devloop-testbed/pull/9) |
 | [YSFAI-14](YSFAI-14-render-orders/README.md) | Take render orders, refund failed ones and export the orders as CSV | 2 | [#10](https://github.com/jedikim/cao-devloop-testbed/pull/10) |
+| [YSFAI-17](YSFAI-17-order-cancel-coupons/README.md) | 렌더 주문 취소와 할인 쿠폰 | 4 | [#11](https://github.com/jedikim/cao-devloop-testbed/pull/11) |

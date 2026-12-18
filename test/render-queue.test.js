@@ -2,10 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
 import {
-  createRenderQueue, DuplicateJobError, UnknownJobError, JobNotRunningError,
+  createRenderQueue, DuplicateJobError, UnknownJobError, JobNotRunningError, JobNotWaitingError,
 } from '../src/render-queue.js';
 
-const EMPTY = { waiting: 0, running: 0, done: 0, failed: 0 };
+const EMPTY = { waiting: 0, running: 0, done: 0, failed: 0, cancelled: 0 };
 
 /** Starts every waiting job and returns their ids in start order. */
 function drain(queue) {
@@ -144,7 +144,7 @@ test('stats counts jobs in each state', () => {
   for (const id of ['a', 'b', 'c', 'd']) queue.add({ id });
   queue.next();
   queue.next();
-  assert.deepEqual(queue.stats(), { waiting: 2, running: 2, done: 0, failed: 0 });
+  assert.deepEqual(queue.stats(), { waiting: 2, running: 2, done: 0, failed: 0, cancelled: 0 });
 });
 
 test('changing returned jobs, stats or the queue object does not change the queue', () => {
@@ -177,7 +177,7 @@ test('changing returned jobs, stats or the queue object does not change the queu
   assert.ok(Object.isFrozen(queue));
   assert.throws(() => { queue.next = () => ({ id: 'fake' }); }, TypeError);
   assert.throws(() => { queue.extra = true; }, TypeError);
-  assert.deepEqual(Object.keys(queue).sort(), ['add', 'complete', 'fail', 'next', 'stats', 'toCsv']);
+  assert.deepEqual(Object.keys(queue).sort(), ['add', 'cancel', 'complete', 'fail', 'next', 'stats', 'toCsv']);
 });
 
 test('the input object is read once, so a getter cannot slip past validation', () => {
@@ -207,7 +207,7 @@ test('complete makes a running job done', () => {
   addAll(queue, [['a', 0], ['b', 0]]);
   start(queue, 'a');
   assert.deepEqual(queue.complete('a'), { id: 'a', priority: 0, state: 'done', attempts: 1 });
-  assert.deepEqual(queue.stats(), { waiting: 1, running: 0, done: 1, failed: 0 });
+  assert.deepEqual(queue.stats(), { waiting: 1, running: 0, done: 1, failed: 0, cancelled: 0 });
 });
 
 test('fail with attempts left puts the job back behind its own priority', () => {
@@ -215,7 +215,7 @@ test('fail with attempts left puts the job back behind its own priority', () => 
   addAll(queue, [['a', 1], ['b', 1], ['c', 1], ['low', 0]]);
   start(queue, 'a');
   assert.deepEqual(queue.fail('a'), { id: 'a', priority: 1, state: 'waiting', attempts: 1 });
-  assert.deepEqual(queue.stats(), { waiting: 4, running: 0, done: 0, failed: 0 });
+  assert.deepEqual(queue.stats(), { waiting: 4, running: 0, done: 0, failed: 0, cancelled: 0 });
   queue.add({ id: 'd', priority: 1 }); // enters after the retry
   queue.add({ id: 'high', priority: 2 });
   assert.deepEqual(drain(queue), ['high', 'b', 'c', 'a', 'd', 'low']);
@@ -238,7 +238,7 @@ test('with maxAttempts 3 the third failure makes the job failed', () => {
   assert.deepEqual(queue.fail('a'), { id: 'a', priority: 0, state: 'waiting', attempts: 2 });
   start(queue, 'a');
   assert.deepEqual(queue.fail('a'), { id: 'a', priority: 0, state: 'failed', attempts: 3 });
-  assert.deepEqual(queue.stats(), { waiting: 0, running: 0, done: 0, failed: 1 });
+  assert.deepEqual(queue.stats(), { waiting: 0, running: 0, done: 0, failed: 1, cancelled: 0 });
   assert.equal(queue.next(), null);
 });
 
@@ -348,22 +348,22 @@ test('done and failed jobs are never returned by next() and keep their ids taken
   }
   queue.add({ id: 'new' });
   assert.deepEqual(drain(queue), ['new']);
-  assert.deepEqual(queue.stats(), { waiting: 0, running: 1, done: 1, failed: 1 });
+  assert.deepEqual(queue.stats(), { waiting: 0, running: 1, done: 1, failed: 1, cancelled: 0 });
 });
 
 test('stats stay correct through every transition', () => {
   const queue = createRenderQueue({ maxAttempts: 2 });
   const steps = [
-    [() => addAll(queue, [['a', 1], ['b', 1], ['c', 0]]), { waiting: 3, running: 0, done: 0, failed: 0 }],
-    [() => start(queue, 'a'), { waiting: 2, running: 1, done: 0, failed: 0 }],
-    [() => start(queue, 'b'), { waiting: 1, running: 2, done: 0, failed: 0 }],
-    [() => queue.fail('a'), { waiting: 2, running: 1, done: 0, failed: 0 }],
-    [() => queue.complete('b'), { waiting: 2, running: 0, done: 1, failed: 0 }],
-    [() => start(queue, 'a'), { waiting: 1, running: 1, done: 1, failed: 0 }],
-    [() => queue.fail('a'), { waiting: 1, running: 0, done: 1, failed: 1 }],
-    [() => start(queue, 'c'), { waiting: 0, running: 1, done: 1, failed: 1 }],
-    [() => assert.throws(() => queue.complete('a'), JobNotRunningError), { waiting: 0, running: 1, done: 1, failed: 1 }],
-    [() => queue.complete('c'), { waiting: 0, running: 0, done: 2, failed: 1 }],
+    [() => addAll(queue, [['a', 1], ['b', 1], ['c', 0]]), { waiting: 3, running: 0, done: 0, failed: 0, cancelled: 0 }],
+    [() => start(queue, 'a'), { waiting: 2, running: 1, done: 0, failed: 0, cancelled: 0 }],
+    [() => start(queue, 'b'), { waiting: 1, running: 2, done: 0, failed: 0, cancelled: 0 }],
+    [() => queue.fail('a'), { waiting: 2, running: 1, done: 0, failed: 0, cancelled: 0 }],
+    [() => queue.complete('b'), { waiting: 2, running: 0, done: 1, failed: 0, cancelled: 0 }],
+    [() => start(queue, 'a'), { waiting: 1, running: 1, done: 1, failed: 0, cancelled: 0 }],
+    [() => queue.fail('a'), { waiting: 1, running: 0, done: 1, failed: 1, cancelled: 0 }],
+    [() => start(queue, 'c'), { waiting: 0, running: 1, done: 1, failed: 1, cancelled: 0 }],
+    [() => assert.throws(() => queue.complete('a'), JobNotRunningError), { waiting: 0, running: 1, done: 1, failed: 1, cancelled: 0 }],
+    [() => queue.complete('c'), { waiting: 0, running: 0, done: 2, failed: 1, cancelled: 0 }],
   ];
   for (const [step, expected] of steps) {
     step();
@@ -381,7 +381,7 @@ test('jobs returned by complete and fail are copies', () => {
   start(queue, 'b');
   const done = queue.complete('b');
   done.state = 'running';
-  assert.deepEqual(queue.stats(), { waiting: 1, running: 0, done: 1, failed: 0 });
+  assert.deepEqual(queue.stats(), { waiting: 1, running: 0, done: 1, failed: 0, cancelled: 0 });
   assert.deepEqual(queue.next(), { id: 'a', priority: 0, state: 'running', attempts: 2 });
   assert.throws(() => queue.complete('b'), JobNotRunningError);
 });
@@ -468,4 +468,38 @@ test('toCsv does not change stats, next() order or attempts', () => {
   };
   assert.deepEqual(run(exported), run(plain));
   assert.deepEqual(exported.stats(), plain.stats());
+});
+
+test('cancel takes a waiting job out, also one waiting for a retry; its id stays taken', () => {
+  const queue = createRenderQueue({ maxAttempts: 3 });
+  addAll(queue, [['a', 2], ['b', 7], ['c', 2], ['d', 4]]);
+  start(queue, 'b');
+  queue.fail('b'); // b waits for a retry, attempts 1
+  assert.deepEqual(queue.cancel('b'), { id: 'b', priority: 7, state: 'cancelled', attempts: 1 });
+  assert.deepEqual(queue.cancel('c'), { id: 'c', priority: 2, state: 'cancelled', attempts: 0 });
+  assert.deepEqual(queue.stats(), { ...EMPTY, waiting: 2, cancelled: 2 });
+  assert.throws(() => queue.add({ id: 'b' }), DuplicateJobError);
+  assert.throws(() => queue.add({ id: 'c', priority: 99 }), DuplicateJobError);
+  assert.deepEqual(drain(queue), ['d', 'a']);
+  assert.equal(queue.next(), null);
+  assert.equal(queue.toCsv(), ['id,priority,state,attempts', 'a,2,running,1', 'b,7,cancelled,1', 'c,2,cancelled,0', 'd,4,running,1'].join('\r\n'));
+  assert.deepEqual(queue.stats(), { ...EMPTY, running: 2, cancelled: 2 });
+});
+
+test('cancel refuses a running, done, failed or cancelled job and an unknown or invalid id, queue unchanged', () => {
+  const queue = queueInEveryState();
+  queue.cancel('w2');
+  const before = [queue.stats(), queue.toCsv()];
+  for (const [id, state] of [['r', 'running'], ['d', 'done'], ['f', 'failed'], ['w2', 'cancelled']]) {
+    assert.throws(() => queue.cancel(id), (err) => err instanceof JobNotWaitingError && err.name === 'JobNotWaitingError'
+      && err.id === id && err.state === state && err.message === `job "${id}" is ${state}, not waiting`, id);
+  }
+  assert.throws(() => queue.cancel('nope'), (err) => err instanceof UnknownJobError && err.id === 'nope');
+  for (const bad of [undefined, '', 1, new String('w')]) assert.throws(() => queue.cancel(bad), TypeError, inspect(bad));
+  assert.deepEqual([queue.stats(), queue.toCsv()], before);
+  assert.equal(before[0].cancelled, 1);
+  for (const method of ['complete', 'fail']) {
+    assert.throws(() => queue[method]('w2'), (err) => err instanceof JobNotRunningError && err.state === 'cancelled');
+  }
+  assert.deepEqual(drain(queue), ['w']);
 });

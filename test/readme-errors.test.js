@@ -139,6 +139,61 @@ test('the README error table also lists the built-in TypeError and RangeError', 
   }
 });
 
+/**
+ * Returns whether the README error table has a row for `error` whose "Thrown by"
+ * cell names `call` in backticks and whose "When" cell has every one of `words`.
+ * @param {string} error
+ * @param {string} call
+ * @param {string[]} words
+ * @returns {boolean}
+ */
+function hasRow(error, call, words) {
+  return (parseErrorTable(README) ?? []).some((r) => r.error === error && r.thrownBy.includes(`\`${call}\``)
+    && words.every((w) => r.when.includes(w)));
+}
+
+test('the README error table has the built-in error rows of both cancel calls', () => {
+  const has = hasRow;
+  assert.ok(has('TypeError', 'queue.cancel(id)', ['`id` is not a non-empty string']), 'TypeError queue.cancel(id)');
+  assert.ok(has('RangeError', 'orders.cancel(number)', ['`number` is not a positive safe integer']), 'RangeError orders.cancel bad number');
+  assert.ok(has('RangeError', 'orders.cancel(number)', ['Number.MAX_SAFE_INTEGER', 'nothing changes']), 'RangeError orders.cancel overflow');
+});
+
+test('the README describes orders.cancel and the cancelled log kind', () => {
+  const text = linesOutsideFences(README).join('\n').replace(/\s+/g, ' ');
+  assert.match(text, /`orders\.cancel\(number\)` cancels an order that has not started/);
+  assert.match(text, /`orders\.queue` has no `cancel`/);
+  assert.match(text, /one `\{ kind, id, attempts \}` entry \([^)]*`cancelled`\)/);
+});
+
+test('the README error table has the built-in error rows of coupons and discounts', () => {
+  const rows = [
+    ['TypeError', 'createRenderOrders(options)', ['`options.coupons` is given but is not an array', 'hole', '`code` is not a non-empty string']],
+    ['TypeError', 'orders.place(request)', ['`request.coupon` is given but is not a non-empty string', 'before the price']],
+    ['TypeError', 'orders.remainingUses(code)', ['`code` is not a non-empty string']],
+    ['RangeError', 'createRenderOrders(options)', ['`percent` is not an integer from 1 to 100', '`uses` are not a positive safe integer', 'given twice']],
+    ['RangeError', 'renderPrice(job)', ['`job.discount` is given but is not an integer from 1 to 100']],
+    ['UnknownCouponError', 'orders.place(request)', ['no coupon with that code', 'Carries `code`']],
+    ['UnknownCouponError', 'orders.remainingUses(code)', ['no coupon with that code']],
+    ['CouponUsedUpError', 'orders.place(request)', ['no uses left', 'Carries `code`']],
+  ];
+  for (const [error, call, words] of rows) assert.ok(hasRow(error, call, words), `${error} ${call}`);
+});
+
+test('the README describes coupons with the orders and the discount with the prices', () => {
+  const text = linesOutsideFences(README).join('\n').replace(/\s+/g, ' ');
+  assert.match(text, /less an optional `discount` \(an integer percent from 1 to 100, rounded up after the cut\), and at least 50 points, also at 100 percent/);
+  assert.match(text, /13 seconds of 1080p rush is 59 points, with a discount of 8 it is 55/);
+  assert.match(text, /`createRenderOrders\(\{ coupons: \[\{ code, percent, uses \}\] \}\)` gives the desk its own coupons/);
+  assert.match(text, /`orders\.place\(\{ \.\.\., coupon \}\)` takes a code/);
+  assert.match(text, /a rejected order uses none/);
+  assert.match(text, /`orders\.remainingUses\(code\)` reads how many uses a coupon has left/);
+  assert.match(text, /The use comes back once when the order is cancelled or finally fails and its spend is refunded/);
+  assert.match(text, /at the latest the next time the code is looked up/);
+  assert.match(text, /Two desks never share counts/);
+  assert.match(text, /`orders\.toCsv\(\)` lists the orders \(`number,price,state,refunded,coupon`, oldest first, the coupon cell empty without one\)/);
+});
+
 test('the README error table describes both RefundError codes', () => {
   const row = (parseErrorTable(README) ?? []).find((r) => r.error === 'RefundError');
   assert.ok(row, 'no RefundError row');

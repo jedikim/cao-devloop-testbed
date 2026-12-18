@@ -49,6 +49,17 @@ export function assertNonNegativeInteger(value, name) {
 }
 
 /**
+ * Throws a RangeError unless `value` is an integer from 1 to 100: a percent.
+ * @param {unknown} value
+ * @param {string} name used in the message: `<name> must be an integer from 1 to 100`
+ */
+export function assertPercent(value, name) {
+  if (!Number.isInteger(value) || value < 1 || value > 100) {
+    throw new RangeError(`${name} must be an integer from 1 to 100`);
+  }
+}
+
+/**
  * Throws a TypeError unless `value` is a non-empty string.
  * @param {unknown} value
  * @param {string} name used in the message: `<name> must be a non-empty string`
