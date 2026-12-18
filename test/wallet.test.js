@@ -648,8 +648,9 @@ test('a transfer to the same wallet throws RangeError after the memo check, wall
   assert.deepEqual(wallet, before);
 });
 
-test('a transfer above the sender\'s limit throws SpendLimitError, both wallets unchanged', () => {
+test('a transfer above the sender\'s limit throws SpendLimitError even when the sender has the points, both wallets unchanged', () => {
   const { from, to } = senderAndReceiver();
+  charge(from, 10); // balance 35: 31 is above the limit of 30 but within the balance
   const before = snapshot({ from, to });
   assert.throws(
     () => transfer(from, to, 31, 'too much'),
