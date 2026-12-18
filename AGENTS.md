@@ -35,6 +35,21 @@ by two reviewers, and verified again as a pull request before it merges.
 - Keep functions small and documented with JSDoc.
 - Never commit secrets, `.env` files, local paths or machine names.
 
+## Keep changes small
+
+Build what the task and its acceptance criteria ask for, in the plainest way this repository already
+does such things, and nothing more.
+
+- No option, setting, parameter, interface, layer or abstraction that nothing in the task uses.
+- No new dependency unless the task cannot be done without it; say why in your report.
+- No refactoring, renaming or tidying of code the task does not need to touch.
+- No code or tests for inputs that the documented use cannot produce.
+- Before writing something new, use what the repository already has.
+
+Reviewers: code that nothing in the task uses is a blocker. A request for more than the task needs
+(generality for later, an option nobody uses, protection against misuse the documentation rules out)
+is not a finding.
+
 <!-- devloop-tools:start semble=0.9.1 chunkhound=6.2.0 -->
 ## Finding code
 
