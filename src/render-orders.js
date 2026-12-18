@@ -107,9 +107,10 @@ const STATE_AFTER = {
  * cases, whenever the refund was made.
  * Coupons: each code has its own count of uses, kept by this desk. A use is
  * counted when an order is placed with the code, and comes back once when the
- * order is cancelled or finally failed and its spend's refund exists: before
- * the caller's log hears of it, or, for a refund made by hand later, the next
- * time the code is looked up.
+ * order is cancelled or finally failed and its spend's refund exists. Every
+ * lookup of a code (place() with it, remainingUses()) first gives back the uses
+ * that are due, so the count is right whenever it is read: also inside the
+ * caller's log, and for a refund made by hand later.
  * @param {{ maxAttempts?: number, log?: { record: Function },
  *   coupons?: Array<{ code: string, percent: number, uses: number }> }} [options]
  *   `maxAttempts` as in createRenderQueue(); `log` gets every entry after the
@@ -135,7 +136,7 @@ export function createRenderOrders(options = {}) {
 
   /**
    * Gives an order's coupon use back, once, when the order is cancelled or
-   * failed and its spend's refund exists.
+   * failed and its spend's refund exists. Called on each lookup of the code.
    * @param {object} order
    */
   function giveBackUse(order) {
@@ -175,7 +176,6 @@ export function createRenderOrders(options = {}) {
             // already refunded by hand, or the balance would overflow: see `refunded`
           }
         }
-        giveBackUse(order);
       }
       try {
         log?.record(entry);
