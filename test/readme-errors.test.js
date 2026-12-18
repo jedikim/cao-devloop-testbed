@@ -200,6 +200,22 @@ test('the README error table describes both RefundError codes', () => {
   for (const code of ['NOT_A_SPEND', 'ALREADY_REFUNDED']) assert.ok(row.when.includes(code), code);
 });
 
+test('the README error table lists what transfer() throws', () => {
+  const rows = [
+    ['TypeError', 'transfer()', ['`memo`']],
+    ['RangeError', 'transfer(from, to, amount, memo)', ['`amount` is not a positive safe integer', 'same wallet', 'Number.MAX_SAFE_INTEGER']],
+    ['SpendLimitError', 'transfer()', ['sender']],
+    ['InsufficientPointsError', 'transfer()', ['sender']],
+  ];
+  for (const [error, call, words] of rows) assert.ok(hasRow(error, call, words), `${error} ${call}`);
+  const refundRow = (parseErrorTable(README) ?? []).find((r) => r.error === 'RefundError');
+  assert.ok(/NOT_A_SPEND.*`transfer-out`.*`transfer-in`/.test(refundRow?.when ?? ''), 'RefundError transfer entries');
+});
+
+test('the README summary() row covers the transfer totals', () => {
+  assert.ok(hasRow('RangeError', 'summary(wallet)', ['transferredOut', 'transferredIn']));
+});
+
 // Regression cases for the checks themselves, on small README texts.
 
 const CLASSES = [{ name: 'UnknownJobError', file: 'src/render-queue.js' }];

@@ -29,6 +29,29 @@ then less an optional `discount` (an integer percent from 1 to 100, rounded up a
 at least 50 points, also at 100 percent. Example: 13 seconds of 1080p rush is 59 points, with a
 discount of 8 it is 55.
 
+## Wallet transfer example
+
+`transfer(from, to, amount, memo)` moves `amount` points from the wallet `from` to the wallet `to`. It
+records a `transfer-out` entry in the sender's ledger and a `transfer-in` entry in the receiver's,
+each with that wallet's new balance and the same `memo`, and returns the two new balances as
+`{ from, to }`. It changes both wallets or neither. The sender is held to its spend limit and
+balance, as with `spend()`; the receiver's spend limit plays no part. A transfer cannot be refunded:
+`refund()` refuses a `transfer-out` or `transfer-in` entry. Once a wallet's ledger holds a transfer,
+`summary(wallet)` also reports the totals `transferredOut` and `transferredIn` (one may be 0); a
+wallet without transfers has neither key.
+Each `// →` comment is what that `console.log` prints (`test/readme.test.js` runs this
+example and checks every one).
+
+```js
+import { createWallet, transfer, history } from './src/wallet.js';
+
+const sender = createWallet(100);
+const receiver = createWallet(20);
+console.log(transfer(sender, receiver, 30, 'shared render')); // → { from: 70, to: 50 }
+console.log(JSON.stringify(history(sender))); // → [{"type":"transfer-out","amount":30,"balance":70,"memo":"shared render"}]
+console.log(JSON.stringify(history(receiver))); // → [{"type":"transfer-in","amount":30,"balance":50,"memo":"shared render"}]
+```
+
 ## Render queue example
 
 Jobs run highest priority first; equal priorities run in the order they entered the queue. A
@@ -128,7 +151,7 @@ the `filter` and its `id` and `kind`). Functions that take a wallet expect one m
 | Error | Thrown by | When |
 |---|---|---|
 | `TypeError` | `createWallet(initial, options)` | `options` is given but is not an object |
-| `TypeError` | `charge()`, `spend()`, `refund()` | `memo` is neither a string nor omitted |
+| `TypeError` | `charge()`, `spend()`, `refund()`, `transfer()` | `memo` is neither a string nor omitted |
 | `TypeError` | `createRenderQueue(options)` | `options` is given but is not an object |
 | `TypeError` | `queue.add(job)` | `job` is not an object, or `job.id` is not a non-empty string |
 | `TypeError` | `queue.complete(id)`, `queue.fail(id)`, `queue.cancel(id)` | `id` is not a non-empty string |
@@ -150,8 +173,9 @@ the `filter` and its `id` and `kind`). Functions that take a wallet expect one m
 | `RangeError` | `createWallet(initial, options)` | `initial`, or `options.spendLimit` when given, is not a non-negative safe integer |
 | `RangeError` | `charge(wallet, amount, memo)` | `amount` is not a positive safe integer, or the new balance would exceed `Number.MAX_SAFE_INTEGER` |
 | `RangeError` | `spend(wallet, amount, memo)` | `amount` is not a positive safe integer |
+| `RangeError` | `transfer(from, to, amount, memo)` | `amount` is not a positive safe integer, `to` is the same wallet as `from`, or the receiver's new balance would exceed `Number.MAX_SAFE_INTEGER` |
 | `RangeError` | `refund(wallet, index, memo)` | the ledger is empty, `index` is not an integer position in the ledger, or the new balance would exceed `Number.MAX_SAFE_INTEGER` |
-| `RangeError` | `summary(wallet)` | the charged, spent or refunded total would exceed `Number.MAX_SAFE_INTEGER` |
+| `RangeError` | `summary(wallet)` | the charged, spent, refunded, transferredOut or transferredIn total would exceed `Number.MAX_SAFE_INTEGER` |
 | `RangeError` | `createRenderQueue(options)` | `options.maxAttempts` is not a positive safe integer |
 | `RangeError` | `queue.add(job)` | `job.priority` is not a safe integer |
 | `RangeError` | `createJobLog(options)` | `options.maxEntries` is given but is not a positive safe integer |
@@ -167,9 +191,9 @@ the `filter` and its `id` and `kind`). Functions that take a wallet expect one m
 | `RangeError` | `orders.cancel(number)` | the refund would take the wallet's balance past `Number.MAX_SAFE_INTEGER`; nothing changes. `cancel` passes on every error of `refund()` except `ALREADY_REFUNDED` |
 | `RangeError` | `renderPrice(job)` | `job.seconds` is not a positive safe integer, `job.resolution` is not `'720p'`, `'1080p'` or `'4k'` (other names such as `toString` included), or the price would exceed `Number.MAX_SAFE_INTEGER` |
 | `RangeError` | `renderPrice(job)` | `job.discount` is given but is not an integer from 1 to 100 |
-| `SpendLimitError` | `spend()` (`src/wallet.js`) | `amount` is above the wallet's spend limit: its own, or `DEFAULT_SPEND_LIMIT` (10000). Carries `limit` and `requested`. Checked before the balance |
-| `InsufficientPointsError` | `spend()` (`src/wallet.js`) | `amount` is above the balance. Carries `available` and `requested` |
-| `RefundError` | `refund()` (`src/wallet.js`) | `code: 'NOT_A_SPEND'`: the entry at `index` is a charge or a refund. `code: 'ALREADY_REFUNDED'`: that spend was refunded before. Carries `code` and `index` |
+| `SpendLimitError` | `spend()`, `transfer()` (`src/wallet.js`) | `amount` is above the wallet's spend limit (for `transfer()` the sender's): its own, or `DEFAULT_SPEND_LIMIT` (10000). Carries `limit` and `requested`. Checked before the balance |
+| `InsufficientPointsError` | `spend()`, `transfer()` (`src/wallet.js`) | `amount` is above the balance (for `transfer()` the sender's). Carries `available` and `requested` |
+| `RefundError` | `refund()` (`src/wallet.js`) | `code: 'NOT_A_SPEND'`: the entry at `index` is a charge, a refund, a `transfer-out` or a `transfer-in`. `code: 'ALREADY_REFUNDED'`: that spend was refunded before. Carries `code` and `index` |
 | `DuplicateJobError` | `queue.add(job)` (`src/render-queue.js`) | the queue already knows `job.id`, whatever the job's state. Carries `id` |
 | `UnknownJobError` | `queue.complete(id)`, `queue.fail(id)`, `queue.cancel(id)` (`src/render-queue.js`) | the queue knows no job with `id`. Carries `id` |
 | `JobNotRunningError` | `queue.complete(id)`, `queue.fail(id)` (`src/render-queue.js`) | the job is waiting, done, failed or cancelled. Carries `id` and `state`. Also from a pool call after a held job was reported to the queue directly |

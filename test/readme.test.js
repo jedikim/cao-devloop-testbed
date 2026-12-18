@@ -8,14 +8,15 @@ const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const README = readFileSync(new URL('../README.md', import.meta.url), 'utf8');
 
 /**
- * Returns the code of the only ```js block in README.md that uses createRenderQueue.
+ * Returns the code of the only ```js block in README.md that contains `marker`.
+ * @param {string} marker
  * @returns {string}
  */
-function renderQueueExample() {
+function exampleUsing(marker) {
   const blocks = [...README.matchAll(/^```js\n([\s\S]*?)^```$/gm)]
     .map((match) => match[1])
-    .filter((code) => code.includes('createRenderQueue'));
-  assert.equal(blocks.length, 1, 'README.md must have exactly one render queue example');
+    .filter((code) => code.includes(marker));
+  assert.equal(blocks.length, 1, `README.md must have exactly one example that uses ${marker}`);
   return blocks[0];
 }
 
@@ -47,14 +48,21 @@ function run(code) {
 }
 
 test('the README render queue example uses every queue function', () => {
-  const code = renderQueueExample();
+  const code = exampleUsing('createRenderQueue');
   for (const name of ['createRenderQueue(', '.add(', '.next(', '.complete(', '.fail(', '.cancel(', '.stats(', '.toCsv(']) {
     assert.ok(code.includes(name), `example does not use ${name}`);
   }
 });
 
 test('the README render queue example runs and prints exactly the results it shows', () => {
-  const code = renderQueueExample();
+  const code = exampleUsing('createRenderQueue');
+  const claimed = claimedResults(code);
+  assert.ok(claimed.length > 0);
+  assert.deepEqual(run(code), claimed);
+});
+
+test('the README transfer example runs and prints exactly the results it shows', () => {
+  const code = exampleUsing('transfer(');
   const claimed = claimedResults(code);
   assert.ok(claimed.length > 0);
   assert.deepEqual(run(code), claimed);
