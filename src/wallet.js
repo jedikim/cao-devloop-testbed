@@ -271,21 +271,31 @@ export function refund(wallet, index, memo) {
 }
 
 /**
- * @typedef {{ charged: number, spent: number, refunded: number, balance: number }} Summary
+ * @typedef {{ charged: number, spent: number, refunded: number,
+ *   transferredOut?: number, transferredIn?: number, balance: number }} Summary
+ *   `transferredOut` and `transferredIn` are present only when the ledger
+ *   holds a transfer entry, and then both are.
  */
 
 /**
  * Totals the wallet's ledger by entry type and reports the current balance.
- * Reads the wallet only; it is never changed.
+ * The totals `transferredOut` and `transferredIn` are added, both, only when
+ * the ledger holds a transfer entry. Reads the wallet only; it is never changed.
  * @param {Wallet} wallet
  * @returns {Summary}
  * @throws {RangeError} if a total would exceed Number.MAX_SAFE_INTEGER
  */
 export function summary(wallet) {
   const totals = { charged: 0, spent: 0, refunded: 0 };
-  const field = { charge: 'charged', spend: 'spent', refund: 'refunded' };
+  const field = {
+    charge: 'charged', spend: 'spent', refund: 'refunded',
+    'transfer-out': 'transferredOut', 'transfer-in': 'transferredIn',
+  };
   for (const entry of wallet.ledger) {
     const key = field[entry.type];
+    if (!(key in totals)) { // the first transfer entry adds both transfer totals
+      Object.assign(totals, { transferredOut: 0, transferredIn: 0 });
+    }
     totals[key] += entry.amount;
     assertPoints(totals[key], key);
   }

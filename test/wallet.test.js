@@ -269,6 +269,28 @@ test('refund of an entry that is not a spend throws, wallet unchanged', () => {
   }
 });
 
+test('refund of a transfer-out or transfer-in entry throws RefundError, both wallets unchanged', () => {
+  const from = createWallet(20);
+  const to = createWallet(7);
+  spend(from, 3);
+  transfer(from, to, 5, 'gift');
+  const before = snapshot({ from, to });
+  for (const [wallet, index, type] of [[from, 1, 'transfer-out'], [to, 0, 'transfer-in']]) {
+    assert.equal(wallet.ledger[index].type, type);
+    assert.throws(
+      () => refund(wallet, index, 'nope'),
+      (err) => {
+        assert.ok(err instanceof RefundError);
+        assert.equal(err.code, 'NOT_A_SPEND');
+        assert.equal(err.index, index);
+        return true;
+      },
+      type,
+    );
+    assert.deepEqual({ from, to }, before);
+  }
+});
+
 test('refund with an out-of-range or non-integer index throws RangeError, wallet unchanged', () => {
   const wallet = walletWithSpends();
   const before = snapshot(wallet);
@@ -373,6 +395,56 @@ test('summary throws RangeError when a total would pass MAX_SAFE_INTEGER, wallet
   }
 });
 
+test('summary of a wallet with transfers in both directions reports both transfer totals', () => {
+  const wallet = createWallet(40);
+  const other = createWallet(100);
+  charge(wallet, 9);
+  spend(wallet, 4);
+  refund(wallet, 1);
+  transfer(wallet, other, 6);
+  transfer(other, wallet, 11);
+  transfer(wallet, other, 2);
+  const before = snapshot(wallet);
+  assert.deepEqual(summary(wallet), {
+    charged: 9, spent: 4, refunded: 4, transferredOut: 8, transferredIn: 11, balance: 52,
+  });
+  assert.deepEqual(wallet, before);
+  assert.deepEqual(summary(other), {
+    charged: 0, spent: 0, refunded: 0, transferredOut: 11, transferredIn: 8, balance: 97,
+  });
+});
+
+test('summary of a wallet with transfers in one direction reports the other as 0', () => {
+  const from = createWallet(30);
+  const to = createWallet(5);
+  transfer(from, to, 12);
+  transfer(from, to, 3);
+  assert.deepEqual(summary(from), {
+    charged: 0, spent: 0, refunded: 0, transferredOut: 15, transferredIn: 0, balance: 15,
+  });
+  assert.deepEqual(summary(to), {
+    charged: 0, spent: 0, refunded: 0, transferredOut: 0, transferredIn: 15, balance: 20,
+  });
+});
+
+test('summary throws RangeError when a transfer total would pass MAX_SAFE_INTEGER, wallet unchanged', () => {
+  const outOver = createWallet(MAX, { spendLimit: MAX });
+  transfer(outOver, createWallet(), MAX);
+  charge(outOver, 1);
+  transfer(outOver, createWallet(), 1);
+
+  const inOver = createWallet();
+  transfer(createWallet(MAX, { spendLimit: MAX }), inOver, MAX);
+  spend(inOver, 2);
+  transfer(createWallet(2), inOver, 2);
+
+  for (const [wallet, key] of [[outOver, 'transferredOut'], [inOver, 'transferredIn']]) {
+    const before = snapshot(wallet);
+    assert.throws(() => summary(wallet), { name: 'RangeError', message: new RegExp(`^${key} `) }, key);
+    assert.deepEqual(wallet, before);
+  }
+});
+
 const CSV_HEADER = 'index,type,amount,balance,memo,refund_of';
 
 test('ledgerToCsv of an empty ledger is the header row only', () => {
@@ -401,6 +473,21 @@ test('ledgerToCsv writes refund_of 0 for a refund of the first entry', () => {
   spend(wallet, 3, 'x');
   refund(wallet, 0);
   assert.equal(ledgerToCsv(wallet), `${CSV_HEADER}\r\n0,spend,3,0,x,\r\n1,refund,3,3,,0`);
+});
+
+test('ledgerToCsv writes transfer-out and transfer-in rows with an empty refund_of', () => {
+  const from = createWallet(20);
+  const to = createWallet(7);
+  charge(from, 4);
+  transfer(from, to, 9, 'gift');
+  transfer(to, from, 3);
+  assert.equal(ledgerToCsv(from), [
+    CSV_HEADER,
+    '0,charge,4,24,,',
+    '1,transfer-out,9,15,gift,',
+    '2,transfer-in,3,18,,',
+  ].join('\r\n'));
+  assert.equal(ledgerToCsv(to), `${CSV_HEADER}\r\n0,transfer-in,9,16,gift,\r\n1,transfer-out,3,13,,`);
 });
 
 test('ledgerToCsv quotes memos with comma, quote, CR or LF and doubles quotes', () => {
