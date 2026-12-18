@@ -212,6 +212,16 @@ test('the README error table lists what transfer() throws', () => {
   assert.ok(/NOT_A_SPEND.*`transfer-out`.*`transfer-in`/.test(refundRow?.when ?? ''), 'RefundError transfer entries');
 });
 
+test('the README describes transfer()', () => {
+  const text = linesOutsideFences(README).join('\n').replace(/\s+/g, ' ');
+  assert.match(text, /`transfer\(from, to, amount, memo\)` moves `amount` points from the wallet `from` to the wallet `to`/);
+  assert.match(text, /records a `transfer-out` entry in the sender's ledger and a `transfer-in` entry in the receiver's/);
+  assert.match(text, /returns the two new balances as `\{ from, to \}`/);
+  assert.match(text, /It changes both wallets or neither/);
+  assert.match(text, /A transfer cannot be refunded: `refund\(\)` refuses a `transfer-out` or `transfer-in` entry/);
+  assert.match(text, /Once a wallet's ledger holds a transfer, `summary\(wallet\)` also reports the totals `transferredOut` and `transferredIn` \(one may be 0\); a wallet without transfers has neither key/);
+});
+
 test('the README summary() row covers the transfer totals', () => {
   assert.ok(hasRow('RangeError', 'summary(wallet)', ['transferredOut', 'transferredIn']));
 });
